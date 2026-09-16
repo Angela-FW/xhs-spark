@@ -1,4 +1,9 @@
-import type { CalendarPost, PostMaterial, YearCalendar } from "./year-calendar";
+import {
+  postDraftHasUserInputs,
+  type CalendarPost,
+  type PostMaterial,
+  type YearCalendar,
+} from "./year-calendar";
 import {
   addDays,
   assignWeekMondays,
@@ -268,6 +273,7 @@ function scorePosts(posts: CalendarPost[]): number {
     n += (p.draft?.titles?.filter(Boolean).length ?? 0) * 8;
     n += (p.materials?.length ?? 0) * 12;
     if (p.draft?.extra?.trim()) n += 30;
+    if (p.draft?.coverPrompt?.trim()) n += 20;
   }
   return n;
 }
@@ -292,27 +298,11 @@ export function plannerHasContent(state: AppState): boolean {
   return plannerSubstanceScore(state) > 0;
 }
 
-/** Each saved persona starts with the first 4 weeks of notes. */
-export function seedWorkspaceNotes(ws: PersonaWorkspace): PersonaWorkspace {
-  if (ws.posts.length > 0) return ws;
-  const start = ws.calendarStart || defaultCalendarStart();
-  const cal = buildYearCalendar(start, ws.persona, INITIAL_PLAN_WEEKS);
-  return {
-    ...ws,
-    calendarStart: cal.startDate,
-    posts: cal.posts,
-    weekMeta: cal.weeks.map((w) => ({
-      week: w.week,
-      postsPerWeek: w.postsPerWeek,
-    })),
-    selectedPostId: cal.posts[0]?.id ?? null,
-  };
-}
-
+/** Repair active selection. Never invent notes — saved / cloud data is canonical. */
 export function ensureInitialNotes(state: AppState): AppState {
   const flushed = syncActiveWorkspace(state);
   if (!flushed.workspaces.length) return flushed;
-  const workspaces = flushed.workspaces.map(seedWorkspaceNotes);
+  const workspaces = flushed.workspaces;
   const activeId =
     (flushed.activeWorkspaceId &&
     workspaces.some((w) => w.id === flushed.activeWorkspaceId)
@@ -459,10 +449,16 @@ export function rebuildFullCalendarFromPersona(
   const posts = cal.posts.map((post) => {
     const prev = oldById.get(post.id);
     if (!prev) return post;
+    const keepDraft =
+      prev.status === "published" ||
+      prev.status === "drafted" ||
+      postDraftHasUserInputs(prev.draft);
     const status =
       prev.status === "published" || prev.status === "drafted"
         ? prev.status
-        : post.status;
+        : keepDraft
+          ? "drafted"
+          : post.status;
     return {
       ...post,
       materials: prev.materials ?? [],
@@ -497,10 +493,7 @@ export function rebuildFullCalendarFromPersona(
         status === "published" || status === "drafted"
           ? prev.pillar
           : post.pillar,
-      draft:
-        status === "published" || status === "drafted"
-          ? prev.draft
-          : post.draft,
+      draft: keepDraft ? prev.draft : post.draft,
     };
   });
 
@@ -534,9 +527,18 @@ export function rebuildCalendarFromPersona(
 ): AppState {
   const p = ensurePersonaTopicSeeds(persona);
   const today = todayLocal();
-  const locked = state.posts.filter(
-    (post) => post.status === "published" || post.status === "drafted",
-  );
+  const locked = state.posts
+    .filter(
+      (post) =>
+        post.status === "published" ||
+        post.status === "drafted" ||
+        postDraftHasUserInputs(post.draft),
+    )
+    .map((post) =>
+      post.status === "planned" && postDraftHasUserInputs(post.draft)
+        ? { ...post, status: "drafted" as const }
+        : post,
+    );
 
   if (!locked.length) {
     const start = mondayOnOrAfter(
@@ -1286,6 +1288,14 @@ export function savePostDraft(
     draft.titles[draft.titleIndex]?.trim() ||
     draft.titles[0]?.trim() ||
     post.titleHint;
+  const extra =
+    draft.extra !== undefined
+      ? draft.extra.trim() || undefined
+      : post.draft?.extra;
+  const coverPrompt =
+    draft.coverPrompt !== undefined
+      ? draft.coverPrompt.trim() || undefined
+      : post.draft?.coverPrompt;
   const nextStatus =
     post.status === "published" ? "published" : ("drafted" as const);
   return updatePost(state, postId, {
@@ -1297,11 +1307,8 @@ export function savePostDraft(
       titleIndex: draft.titleIndex,
       body: draft.body,
       tags: draft.tags,
-      extra: draft.extra?.trim() || undefined,
-      coverPrompt:
-        draft.coverPrompt !== undefined
-          ? draft.coverPrompt.trim() || undefined
-          : post.draft?.coverPrompt,
+      extra,
+      coverPrompt,
       hasCover:
         draft.hasCover !== undefined ? draft.hasCover : post.draft?.hasCover,
     },

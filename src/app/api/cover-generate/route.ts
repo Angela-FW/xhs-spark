@@ -3,7 +3,11 @@ import { distillCoverPromptWithLlm } from "@/lib/cover-distill-server";
 import { buildCoverImagePrompt } from "@/lib/cover-prompt";
 import { kolorsErrorMessage, runKolors } from "@/lib/cover-kolors";
 import { missingSiliconflowKeyMessage, resolveSiliconflowKey } from "@/lib/cover-server";
-import { resolveCoverVisualPrompt } from "@/lib/cover-scene";
+import {
+  resolveCoverVisualPrompt,
+  stripIgnoreNoteInstructions,
+  userPromptIgnoresNoteTopic,
+} from "@/lib/cover-scene";
 import { requireUserForAi } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
@@ -71,14 +75,13 @@ export async function POST(req: NextRequest) {
     };
     const typed = (body.userPrompt || "").trim();
     let prompt: string;
-    if (typed) {
-      // User box is the only source — do not distill title/body into the image.
-      prompt = buildCoverImagePrompt(typed);
+    if (typed && userPromptIgnoresNoteTopic(typed)) {
+      prompt = buildCoverImagePrompt(stripIgnoreNoteInstructions(typed) || typed);
     } else {
-      const topicInput = { ...distillInput, userPrompt: "" };
-      const fallback = resolveCoverVisualPrompt(topicInput);
-      const translated = await distillCoverPromptWithLlm(topicInput);
-      prompt = buildCoverImagePrompt(translated || fallback);
+      const fallback = resolveCoverVisualPrompt(distillInput);
+      const translated = await distillCoverPromptWithLlm(distillInput);
+      const merged = [translated || fallback, typed].filter(Boolean).join(", ");
+      prompt = buildCoverImagePrompt(merged);
     }
     if (!prompt) return jsonError("需要 prompt", 400);
 

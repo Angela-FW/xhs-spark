@@ -3,7 +3,21 @@ import {
   type CoverBrief,
 } from "@/lib/cover-compose";
 
-/** Kolors is bilingual; keep 3:4 still-life constraints and never paint cover copy. */
+/** Catalog still-life is what makes Kolors look dead; these tokens push a phone snapshot. */
+export const COVER_LIVED_IN_LOOK =
+  "手机随手拍, 生活实拍, 有使用痕迹, 轻微生活凌乱, 不是棚拍静物";
+
+export const COVER_LIVED_IN_LOOK_EN =
+  "candid iPhone snapshot, lived-in everyday scene, use traces, slight mess, not a product studio";
+
+const ILLUSTRATION_RE =
+  /扁平|插画|卡通|信息图|数据卡片|illustration|flat design/i;
+const LIVED_IN_RE =
+  /随手拍|实拍|活人感|使用痕迹|生活凌乱|candid|lived-in|phone snapshot|iPhone snapshot/i;
+const FACE_RE = /人像|人物|自拍|模特|肖像|正脸|selfie|portrait/i;
+const NO_PERSON_RE = /不要人物|不要人|无人|no people|no person/i;
+
+/** Kolors is bilingual; keep 3:4 snapshot constraints and never paint cover copy. */
 export function buildCoverImagePrompt(raw: string): string {
   const text = raw.trim().slice(0, 900);
   const brief = parseCoverBrief(text);
@@ -23,10 +37,15 @@ export function buildCoverImagePrompt(raw: string): string {
     ]);
   }
 
+  const illustration = ILLUSTRATION_RE.test(text);
+  const wantsFace = FACE_RE.test(text);
+  const bansPerson = NO_PERSON_RE.test(text);
+
   return uniqueJoin([
     text,
-    "写实静物",
+    illustration || LIVED_IN_RE.test(text) ? null : COVER_LIVED_IN_LOOK,
     "竖版 3:4",
+    illustration || wantsFace || bansPerson ? null : "可有手入镜, 不要正脸特写",
     "不要文字",
     "不要字母",
     "不要汉字",

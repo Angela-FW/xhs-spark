@@ -124,6 +124,7 @@ export function GeneratePanel({
   const personaRef = useRef(state.persona);
   const coverPersistRef = useRef(Promise.resolve());
   const resultUrlRef = useRef(resultUrl);
+  const persistTimerRef = useRef<number>(0);
   requireAuthRef.current = requireAuth;
   draftExtraRef.current = draftExtra;
   coverPromptRef.current = coverPrompt;
@@ -266,6 +267,7 @@ export function GeneratePanel({
             body: next.body,
             tags: next.tags,
             extra: draftExtraRef.current,
+            coverPrompt: coverPromptRef.current,
           });
           void flushPlannerCloud(drafted);
         }
@@ -324,39 +326,57 @@ export function GeneratePanel({
 
   const persistDraft = useCallback(() => {
     const current = postRef.current;
+    if (!current || current.status === "published") return;
     const currentNote = noteRef.current;
-    if (!current || current.status === "published" || !currentNote) return;
     const extra = draftExtraRef.current.trim() || undefined;
     const coverPromptValue = coverPromptRef.current.trim() || undefined;
+    const titles = currentNote?.titles?.length
+      ? currentNote.titles
+      : current.draft?.titles?.length
+        ? current.draft.titles
+        : [current.titleHint];
+    const titleIndex = currentNote
+      ? titleIndexRef.current
+      : (current.draft?.titleIndex ?? 0);
+    const body = currentNote?.body ?? current.draft?.body ?? "";
+    const tags = currentNote?.tags ?? current.draft?.tags ?? [];
+    if (!currentNote && !extra && !coverPromptValue && !current.draft) return;
     const hasCover =
       Boolean(resultUrlRef.current) || Boolean(current.draft?.hasCover);
     const prev = current.draft;
     if (
       prev &&
-      prev.body === currentNote.body &&
-      prev.titleIndex === titleIndexRef.current &&
+      prev.body === body &&
+      prev.titleIndex === titleIndex &&
       (prev.extra ?? undefined) === extra &&
       (prev.coverPrompt ?? undefined) === coverPromptValue &&
       Boolean(prev.hasCover) === hasCover &&
-      prev.titles.length === currentNote.titles.length &&
-      prev.titles.every((t, i) => t === currentNote.titles[i]) &&
-      prev.tags.length === currentNote.tags.length &&
-      prev.tags.every((t, i) => t === currentNote.tags[i])
+      prev.titles.length === titles.length &&
+      prev.titles.every((t, i) => t === titles[i]) &&
+      prev.tags.length === tags.length &&
+      prev.tags.every((t, i) => t === tags[i])
     ) {
       return;
     }
     const next = saveDraftRef.current(current.id, {
-      titles: currentNote.titles,
-      titleIndex: titleIndexRef.current,
-      body: currentNote.body,
-      tags: currentNote.tags,
+      titles,
+      titleIndex,
+      body,
+      tags,
       extra: draftExtraRef.current,
       coverPrompt: coverPromptRef.current,
       hasCover,
     });
+    const saved = next.posts.find((p) => p.id === current.id);
+    if (saved) postRef.current = saved;
     void flushPlannerCloud(next);
     return next;
   }, []);
+
+  function schedulePersistDraft() {
+    window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = window.setTimeout(() => persistDraft(), 500);
+  }
 
   function writeCoverDraft(postId: string, hasCover = true) {
     const current = postRef.current;
@@ -423,6 +443,7 @@ export function GeneratePanel({
     window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVis);
     return () => {
+      window.clearTimeout(persistTimerRef.current);
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVis);
       persistDraft();
@@ -462,6 +483,7 @@ export function GeneratePanel({
         body: currentNote.body,
         tags: currentNote.tags,
         extra,
+        coverPrompt: coverPromptRef.current,
       });
     }
     const reqId = ++bodyReqId.current;
@@ -488,6 +510,7 @@ export function GeneratePanel({
         body: next.body,
         tags: next.tags,
         extra,
+        coverPrompt: coverPromptRef.current,
       });
       if (result.source === "ai") {
         setBodyHint(
@@ -552,6 +575,7 @@ export function GeneratePanel({
     setGenError(null);
 
     const userPrompt = coverPrompt.trim();
+    persistDraft();
     if (!userPrompt && !note?.body && !selectedTitle) {
       setGenError("请先生成正文，或填写提示词");
       return;
@@ -592,8 +616,8 @@ export function GeneratePanel({
     try {
       let url = await generateCoverImage(post, {
         seed: useSeed,
-        title: userPrompt ? undefined : (selectedTitle || post.titleHint),
-        noteBody: userPrompt ? undefined : note?.body,
+        title: selectedTitle || post.titleHint,
+        noteBody: note?.body,
         userPrompt: userPrompt || undefined,
         persona: state.persona,
         credentials: creds,
@@ -812,7 +836,11 @@ export function GeneratePanel({
           <Textarea
             id="extra"
             value={draftExtra}
-            onChange={(e) => setDraftExtra(e.target.value)}
+            onChange={(e) => {
+              setDraftExtra(e.target.value);
+              schedulePersistDraft();
+            }}
+            onBlur={() => persistDraft()}
             onFocus={(e) => keepEditableInView(e.currentTarget)}
             className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain bg-white/80 touch-manipulation"
             placeholder="越具体越好：离职第几天、投递/已读不回、猎头、正在做的项目名和进展。写完后点下方按钮，会写进正文。"
@@ -929,13 +957,17 @@ export function GeneratePanel({
           <Textarea
             id="cover-prompt"
             value={coverPrompt}
-            onChange={(e) => setCoverPrompt(e.target.value)}
+            onChange={(e) => {
+              setCoverPrompt(e.target.value);
+              schedulePersistDraft();
+            }}
+            onBlur={() => persistDraft()}
             onFocus={(e) => keepEditableInView(e.currentTarget)}
             className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain bg-white touch-manipulation"
             placeholder={coverPromptPlaceholderForPersona(state.persona)}
           />
           <p className="text-xs text-[var(--ink-soft)]">
-            填了只按这段出图；留空才用当前标题和正文。
+            默认会结合当前标题和正文出图；这里用来改风格或补充画面。只有写明「不要按正文/标题」时，才只按这段出图。
           </p>
         </div>
 

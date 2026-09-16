@@ -33,6 +33,17 @@ export type PostDraft = {
   hasCover?: boolean;
 };
 
+export function postDraftHasUserInputs(draft?: PostDraft): boolean {
+  if (!draft) return false;
+  return Boolean(
+    draft.extra?.trim() ||
+      draft.coverPrompt?.trim() ||
+      draft.body?.trim() ||
+      draft.hasCover ||
+      draft.titles?.some((t) => t.trim()),
+  );
+}
+
 export type CalendarPost = {
   id: string;
   week: number;

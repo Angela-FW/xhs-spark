@@ -9,7 +9,7 @@ import {
   syncActiveWorkspace,
 } from "@/lib/store";
 import { MAX_SAVED_PERSONAS } from "@/lib/persona";
-import type { CalendarPost } from "@/lib/year-calendar";
+import type { CalendarPost, PostDraft } from "@/lib/year-calendar";
 
 export type PlannerSyncPlan = {
   /** Paint this snapshot on load / quiet pull. Null = local already matches. */
@@ -67,11 +67,52 @@ function statusRank(status: CalendarPost["status"]): number {
 function postWeight(p: CalendarPost): number {
   const body = p.draft?.body?.trim().length ?? 0;
   const extra = p.draft?.extra?.trim().length ?? 0;
-  return statusRank(p.status) * 10_000 + (p.materials?.length ?? 0) * 40 + body + extra;
+  const coverPrompt = p.draft?.coverPrompt?.trim().length ?? 0;
+  return (
+    statusRank(p.status) * 10_000 +
+    (p.materials?.length ?? 0) * 40 +
+    body +
+    extra +
+    coverPrompt
+  );
+}
+
+function pickLongerText(a?: string, b?: string): string | undefined {
+  const left = a?.trim() ?? "";
+  const right = b?.trim() ?? "";
+  if (!left) return right || undefined;
+  if (!right) return left || undefined;
+  return left.length >= right.length ? left : right;
+}
+
+function mergeDrafts(a?: PostDraft, b?: PostDraft): PostDraft | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const aBody = a.body?.trim().length ?? 0;
+  const bBody = b.body?.trim().length ?? 0;
+  const primary = aBody >= bBody ? a : b;
+  const aTitles = a.titles?.filter((t) => t.trim()).length ?? 0;
+  const bTitles = b.titles?.filter((t) => t.trim()).length ?? 0;
+  const titlesSource = aTitles >= bTitles ? a : b;
+  return {
+    ...primary,
+    titles: titlesSource.titles?.length ? titlesSource.titles : primary.titles,
+    titleIndex: titlesSource.titles?.length
+      ? titlesSource.titleIndex
+      : primary.titleIndex,
+    extra: pickLongerText(a.extra, b.extra),
+    coverPrompt: pickLongerText(a.coverPrompt, b.coverPrompt),
+    hasCover: Boolean(a.hasCover || b.hasCover),
+  };
 }
 
 function richerPost(a: CalendarPost, b: CalendarPost): CalendarPost {
-  return postWeight(a) >= postWeight(b) ? a : b;
+  const winner = postWeight(a) >= postWeight(b) ? a : b;
+  const other = winner === a ? b : a;
+  return {
+    ...winner,
+    draft: mergeDrafts(winner.draft, other.draft),
+  };
 }
 
 function mergeById<T extends { id: string }>(left: T[], right: T[]): T[] {
@@ -83,11 +124,14 @@ function mergeById<T extends { id: string }>(left: T[], right: T[]): T[] {
   return [...map.values()];
 }
 
-function mergePostLists(left: CalendarPost[], right: CalendarPost[]): CalendarPost[] {
+function mergePostLists(
+  remote: CalendarPost[],
+  local: CalendarPost[],
+): CalendarPost[] {
   const result = new Map<string, CalendarPost>();
   const slotOwner = new Map<string, string>();
 
-  function absorb(post: CalendarPost) {
+  function absorb(post: CalendarPost, allowNew: boolean) {
     const slot = `${post.week}:${post.indexInWeek}`;
     const existing = result.get(post.id);
     if (existing) {
@@ -109,15 +153,39 @@ function mergePostLists(left: CalendarPost[], right: CalendarPost[]): CalendarPo
         return;
       }
     }
+    if (!allowNew) return;
     result.set(post.id, post);
     if (!slotOwner.has(slot)) slotOwner.set(slot, post.id);
   }
 
-  for (const post of left) absorb(post);
-  for (const post of right) absorb(post);
+  for (const post of remote) absorb(post, true);
+  for (const post of local) absorb(post, postWeight(post) > 0);
   return [...result.values()].sort(
     (a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek,
   );
+}
+
+function mergeWeekMeta(
+  remote: { week: number; postsPerWeek: number }[],
+  local: { week: number; postsPerWeek: number }[],
+  posts: CalendarPost[],
+): { week: number; postsPerWeek: number }[] {
+  const weeks = new Set(posts.map((p) => p.week));
+  const byWeek = new Map<number, { week: number; postsPerWeek: number }>();
+  for (const row of remote) {
+    if (weeks.has(row.week)) byWeek.set(row.week, row);
+  }
+  for (const row of local) {
+    if (weeks.has(row.week) && !byWeek.has(row.week)) byWeek.set(row.week, row);
+  }
+  for (const week of weeks) {
+    if (byWeek.has(week)) continue;
+    byWeek.set(week, {
+      week,
+      postsPerWeek: posts.filter((p) => p.week === week).length,
+    });
+  }
+  return [...byWeek.values()].sort((a, b) => a.week - b.week);
 }
 
 function remapLocalWorkspaces(
@@ -150,10 +218,7 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
   const chat = mergeById<ChatMessage>(remote.chat ?? [], local.chat ?? []).sort((a, b) =>
     a.createdAt.localeCompare(b.createdAt),
   );
-  const weekMeta = [...remote.weekMeta];
-  for (const row of local.weekMeta) {
-    if (!weekMeta.some((w) => w.week === row.week)) weekMeta.push(row);
-  }
+  const weekMeta = mergeWeekMeta(remote.weekMeta, local.weekMeta, posts);
   const localRicher = plannerSubstanceScore({
     version: 4,
     activeWorkspaceId: local.id,
@@ -210,7 +275,7 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
   };
 }
 
-/** Union local + remote so two browsers don't wipe each other's notes. */
+/** Overlay local edits onto cloud workspaces. Cloud note count stays canonical. */
 export function mergePlannerStates(local: AppState, remote: AppState): AppState {
   const localFlushed = syncActiveWorkspace(local);
   const remoteFlushed = syncActiveWorkspace(remote);

@@ -20,11 +20,11 @@ export async function runKolors(opts: {
     prompt: opts.prompt,
     image_size: KOLORS_SIZE,
     batch_size: 1,
-    num_inference_steps: 20,
-    guidance_scale: 7.5,
+    num_inference_steps: 28,
+    guidance_scale: 6.5,
     seed: opts.seed,
     negative_prompt:
-      "text, letters, numbers, watermark, logo, extra fingers, deformed hands, extra limbs",
+      "text, letters, numbers, watermark, logo, extra fingers, deformed hands, extra limbs, studio product shot, catalog photography, advertising lighting, CGI, 3d render, plastic skin, airbrushed, overly clean, empty white studio, stock photo, perfect symmetry, beauty filter",
   };
   if (opts.image) payload.image = opts.image;
 

@@ -1,7 +1,7 @@
 import type { CalendarPost } from "./year-calendar";
 import { withAuthHeaders } from "@/lib/auth-fetch";
 import { fitCoverToNoteSize } from "@/lib/cover-compose";
-import { distillCoverVisualPrompt } from "@/lib/cover-scene";
+import { distillCoverVisualPrompt, userPromptIgnoresNoteTopic } from "@/lib/cover-scene";
 import type { CreatorPersona } from "@/lib/persona";
 
 /** Xiaohongshu 3:4. Kolors returns 960x1280; we fit after generation. */
@@ -128,13 +128,15 @@ export async function generateCoverImage(
 ): Promise<string> {
   const creds = options?.credentials;
   const typed = (options?.userPrompt ?? options?.prompt ?? "").trim();
-  const visual = typed
+  const ignoreTopic = userPromptIgnoresNoteTopic(typed);
+  const title = options?.title || post.titleHint;
+  const visual = typed && ignoreTopic
     ? typed
     : distillCoverVisualPrompt({
-        title: options?.title || post.titleHint,
+        title,
         body: options?.noteBody,
         angle: post.angle,
-        userPrompt: "",
+        userPrompt: typed,
         presetId: options?.persona?.presetId,
         contentMix: options?.persona?.contentMix,
         format: post.format,
@@ -159,9 +161,9 @@ export async function generateCoverImage(
     headers,
     body: JSON.stringify({
       prompt: visual,
-      title: typed ? undefined : (options?.title || post.titleHint),
-      noteBody: typed ? undefined : options?.noteBody,
-      angle: typed ? undefined : post.angle,
+      title: ignoreTopic ? undefined : title,
+      noteBody: ignoreTopic ? undefined : options?.noteBody,
+      angle: ignoreTopic ? undefined : post.angle,
       userPrompt: typed || undefined,
       presetId: options?.persona?.presetId,
       contentMix: options?.persona?.contentMix,

@@ -1,3 +1,4 @@
+import { COVER_LIVED_IN_LOOK_EN } from "@/lib/cover-prompt";
 import { normalizePresetId, type ContentMix } from "@/lib/persona";
 
 export type CoverDistillInput = {
@@ -26,11 +27,13 @@ const SCENE_RULES: Rule[] = [
   },
   {
     test: /空瓶|回购|贵妇/,
-    value: "empty skincare bottles, used makeup bottles, wooden vanity still life",
+    value:
+      "used skincare bottles on a messy wooden vanity, cotton pads, candid phone photo",
   },
   {
     test: /试色|口红|唇釉|唇膏|踩雷/,
-    value: "lipstick swatches on paper, lip tubes, warm indoor light, product close-up",
+    value:
+      "just-used lipstick, tissue swatch, bathroom counter clutter, iPhone snapshot",
   },
   {
     test: /眼线|画飘/,
@@ -38,15 +41,18 @@ const SCENE_RULES: Rule[] = [
   },
   {
     test: /眼影|这一盘/,
-    value: "open eyeshadow palette, fluffy brush, vanity, soft daylight",
+    value:
+      "open eyeshadow palette with used pans, brush set down, messy vanity, mixed light",
   },
   {
     test: /底妆|卡粉|脱妆/,
-    value: "foundation bottle, beauty sponge, powder compact, clean vanity, daylight",
+    value:
+      "foundation bottle, stained beauty sponge, powder compact half open, lived-in vanity",
   },
   {
     test: /卸妆|敏感肌|护肤|素颜/,
-    value: "skincare bottles, cotton pad, bathroom sink, water droplets, quiet morning",
+    value:
+      "skincare in use, wet cotton pad, bathroom sink with water droplets, morning after washing",
   },
   {
     test: /眉毛|修容/,
@@ -58,27 +64,32 @@ const SCENE_RULES: Rule[] = [
   },
   {
     test: /刷子|清洁/,
-    value: "makeup brushes in a cup, soapy sink, bathroom still life",
+    value: "makeup brushes in a cup, soapy sink, bathroom after cleaning",
   },
   {
     test: /收纳|桌面|阳台|小户型|软装/,
-    value: "small apartment corner, plants, linen, warm lamp, lived-in calm",
+    value:
+      "lived-in small apartment corner, plants, rumpled linen, charging cable, warm lamp",
   },
   {
     test: /油耗|停车|车内|试驾|开车/,
-    value: "car interior, keys, coffee cup in holder, dashboard, daylight, no driver",
+    value:
+      "car interior after driving, keys tossed, coffee in cup holder, phone mount, daylight, no driver face",
   },
   {
     test: /简历|投递|STAR|岗位/,
-    value: "printed resume, laptop, coffee, quiet desk, window light, no person",
+    value:
+      "printed resume with notes, open laptop, coffee ring, window light, first-person desk POV",
   },
   {
     test: /面试/,
-    value: "notebook, water glass, earphones, cafe table, calm interview-day still life",
+    value:
+      "notebook, half-drunk water, tangled earphones, cafe table, interview-day snapshot",
   },
   {
     test: /做饭|家常|下厨|探店/,
-    value: "home-cooked food, steam, everyday crockery, warm kitchen light",
+    value:
+      "home-cooked food just served, steam, everyday crockery, crumbs, warm kitchen light",
   },
 ];
 
@@ -105,7 +116,9 @@ const STYLE_RULES: Rule[] = [
   { test: /浅紫|淡紫|紫色/, value: "soft lavender tones" },
   { test: /暖色|珊瑚|橙色/, value: "warm coral accents" },
   { test: /冷色|蓝色/, value: "cool blue tones" },
+  { test: /卡通|动漫/, value: "cartoon illustration, cel shading, not a photo" },
   { test: /扁平|插画/, value: "flat illustration, not a photo" },
+  { test: /活人感|随手拍|实拍/, value: "candid phone snapshot, lived-in, use traces" },
   { test: /摄影|写实|写真/, value: "photorealistic photography" },
   { test: /浅景深|特写/, value: "shallow depth of field, close-up" },
   { test: /自然光|窗光/, value: "soft natural window light" },
@@ -147,25 +160,56 @@ export function coverPromptHasHeavyCjk(text: string): boolean {
   return cjk / chars.length > 0.18;
 }
 
+/** True only when the user clearly says not to use the note title/body as image content. */
+export function userPromptIgnoresNoteTopic(raw?: string): boolean {
+  const compact = (raw || "").replace(/\s+/g, "");
+  if (!compact) return false;
+  return (
+    /(?:不要|别|不用|请勿|无需|忽略)(?:再)?(?:按照|按着|按|参考|根据|结合|基于|用)?(?:这篇)?(?:正文|标题和正文|正文和标题|笔记(?:内容)?|标题(?:内容)?)(?:内容)?(?:生成|出图|来画)?/.test(
+      compact,
+    ) ||
+    /不参考(?:这篇)?(?:正文|标题|笔记)/.test(compact) ||
+    /只(?:按|用)(?:这段|提示词|我(?:写|填)的)/.test(compact) ||
+    /ignore(?:the)?(?:title|body|note|article)/i.test(raw || "") ||
+    /don'?t (?:use|follow) (?:the )?(?:title|body|note)/i.test(raw || "")
+  );
+}
+
+/** Drop the ignore-instruction clause so Kolors does not try to paint it. */
+export function stripIgnoreNoteInstructions(raw: string): string {
+  return raw
+    .replace(
+      /[^，。；;\n]*(?:不要|别|不用|请勿|无需|忽略|不参考)[^，。；;\n]*(?:正文|标题|笔记)[^，。；;\n]*/g,
+      " ",
+    )
+    .replace(/只(?:按|用)(?:这段)?(?:提示词|我(?:写|填)的)[^，。；;\n]*/g, " ")
+    .replace(
+      /ignore(?:\s+the)?(?:\s+title|\s+body|\s+note|\s+article)[^,.;\n]*/gi,
+      " ",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function defaultScene(presetId?: string, contentMix?: string): string {
   const preset = normalizePresetId(presetId);
   const mix = (contentMix || "") as ContentMix;
   if (preset === "beauty") {
-    return "everyday makeup still life, small vanity, soft daylight";
+    return "messy everyday makeup vanity in use, open products, cotton pads, candid phone photo";
   }
   if (preset === "home") {
-    return "small home corner, plants, linen, warm lamp";
+    return "lived-in small home corner, rumpled linen, plants, charging cable, warm lamp";
   }
   if (preset === "auto") {
-    return "car interior still life, keys, coffee cup, daylight, no driver";
+    return "real car interior after a drive, keys tossed, coffee cup, phone mount, daylight, no driver face";
   }
   if (preset === "resign" || mix === "job") {
-    return "desk still life, papers, laptop, window light, no person";
+    return "desk in use, resignation papers, cardboard box, laptop half-open, coffee ring, first-person POV";
   }
   if (preset === "career-daily" || mix === "career") {
-    return "office desk still life, notebook, tea, no person";
+    return "office desk mid-work, notebook with notes, tea, cables, candid snapshot";
   }
-  return "everyday lifestyle still life, warm paper tones, no person";
+  return "everyday lived-in lifestyle snapshot, used objects, warm mixed light";
 }
 
 function collectHits(rules: Rule[], text: string): string[] {
@@ -239,7 +283,10 @@ export function distillCoverVisualPrompt(input: CoverDistillInput): string {
     defaultScene(input.presetId, input.contentMix);
 
   const wantsPerson = /人像|人物|自拍|模特|肖像|selfie|portrait/i.test(
-    userPrompt,
+    `${userPrompt}\n${topicText}`,
+  );
+  const illustration = /卡通|插画|扁平|动漫|illustration|flat design/i.test(
+    `${userPrompt} ${styles.join(" ")}`,
   );
 
   return uniqueKeywords([
@@ -247,13 +294,18 @@ export function distillCoverVisualPrompt(input: CoverDistillInput): string {
     scene,
     objects.join(", "),
     styles.join(", "),
-    "photorealistic still life",
+    illustration
+      ? "illustrated vertical cover, stylized, not a live-action photo"
+      : COVER_LIVED_IN_LOOK_EN,
     "vertical 3:4 cover",
-    "natural window light",
-    "warm beige",
-    "soft coral accent",
+    illustration ? "soft illustrated lighting" : "mixed indoor and window light",
+    illustration ? null : "natural colors, slight film grain",
     "shallow depth of field",
-    wantsPerson ? "hands only, correct anatomy, no face close-up" : "no people, no faces, no headless figure",
+    wantsPerson
+      ? "natural candid person, correct anatomy"
+      : illustration
+        ? "no face close-up"
+        : "first-person POV or hands using objects, no face close-up",
     "no text, no letters, no Chinese characters, no watermark, no logo",
   ]);
 }
@@ -262,15 +314,15 @@ export function resolveCoverVisualPrompt(
   input: CoverDistillInput & { prompt?: string },
 ): string {
   const typed = normalizeUserCoverPrompt(input.userPrompt);
-  // Typed box wins: never mix in title/body.
-  if (typed) {
-    return typed;
+  if (typed && userPromptIgnoresNoteTopic(typed)) {
+    return stripIgnoreNoteInstructions(typed) || typed;
   }
+
   const hasTopic = Boolean(input.title?.trim() || input.body?.trim());
   const raw = (input.prompt || "").trim();
 
-  if (hasTopic) {
-    return distillCoverVisualPrompt({ ...input, userPrompt: "" });
+  if (hasTopic || typed) {
+    return distillCoverVisualPrompt({ ...input, userPrompt: typed });
   }
   if (raw && !coverPromptHasHeavyCjk(raw)) return raw;
   return distillCoverVisualPrompt({
