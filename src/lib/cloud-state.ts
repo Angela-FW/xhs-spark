@@ -38,7 +38,7 @@ export function cloudErrorMessage(err: unknown, action: string): string {
     return "云端还没有笔记表，需要在 Supabase 执行 schema.sql。";
   }
   if (/row-level security|RLS|permission denied|42501/i.test(raw)) {
-    return "云端权限不足，请检查 Supabase RLS 策略。";
+    return "云端权限不足，请在 SQL Editor 执行 supabase/migration-fix-rls.sql。";
   }
   if (/Failed to fetch|NetworkError|Load failed|network/i.test(raw)) {
     return "网络连不上云端，请检查网络后刷新。";

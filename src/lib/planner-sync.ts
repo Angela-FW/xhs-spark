@@ -4,6 +4,7 @@ import {
   type FeedbackEntry,
   type InsightCard,
   type PersonaWorkspace,
+  ensureInitialNotes,
   plannerSubstanceScore,
   syncActiveWorkspace,
 } from "@/lib/store";
@@ -240,24 +241,39 @@ export function mergePlannerStates(local: AppState, remote: AppState): AppState 
       : null) ||
     workspaces[0]?.id ||
     null;
+  const active = workspaces.find((w) => w.id === activeId);
+  const keepSelected =
+    (localFlushed.selectedPostId &&
+    active?.posts.some((p) => p.id === localFlushed.selectedPostId)
+      ? localFlushed.selectedPostId
+      : null) ||
+    active?.selectedPostId ||
+    active?.posts[0]?.id ||
+    null;
+  const nextActive = active
+    ? { ...active, selectedPostId: keepSelected }
+    : null;
+  const nextWorkspaces = nextActive
+    ? workspaces.map((w) => (w.id === nextActive.id ? nextActive : w))
+    : workspaces;
   const next: AppState = {
     version: 4,
     activeWorkspaceId: activeId,
-    workspaces,
-    persona: remoteFlushed.persona,
-    calendarStart: remoteFlushed.calendarStart,
-    scheduleAsOf: remoteFlushed.scheduleAsOf,
-    posts: [],
-    weekMeta: [],
-    insights: [],
-    feedback: [],
-    weights: remoteFlushed.weights,
+    workspaces: nextWorkspaces,
+    persona: nextActive?.persona ?? remoteFlushed.persona,
+    calendarStart: nextActive?.calendarStart ?? remoteFlushed.calendarStart,
+    scheduleAsOf: nextActive?.scheduleAsOf ?? remoteFlushed.scheduleAsOf,
+    posts: nextActive?.posts ?? [],
+    weekMeta: nextActive?.weekMeta ?? [],
+    insights: nextActive?.insights ?? [],
+    feedback: nextActive?.feedback ?? [],
+    weights: nextActive?.weights ?? remoteFlushed.weights,
     pending: remoteFlushed.pending ?? localFlushed.pending,
-    snapshots: [],
-    chat: [],
-    selectedPostId: null,
+    snapshots: nextActive?.snapshots ?? [],
+    chat: nextActive?.chat ?? [],
+    selectedPostId: keepSelected,
   };
-  return syncActiveWorkspace(next);
+  return ensureInitialNotes(next);
 }
 
 /**

@@ -406,6 +406,7 @@ function CoverKeysSyncBridge() {
 function PlannerInner() {
   const [tab, setTab] = useState<TabId>("calendar");
   const [generateOpen, setGenerateOpen] = useState(false);
+  const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [personaOpen, setPersonaOpen] = useState(false);
   const {
     state,
@@ -436,11 +437,13 @@ function PlannerInner() {
     resetAll();
     setPersonaOpen(false);
     setGenerateOpen(false);
+    setEditingPostId(null);
     setTab("calendar");
   }
 
   function openGenerate(postId: string) {
     setSelectedPostId(postId);
+    setEditingPostId(postId);
     setPersonaOpen(false);
     setTab("calendar");
     setGenerateOpen(true);
@@ -448,6 +451,7 @@ function PlannerInner() {
 
   function closeGenerate() {
     setGenerateOpen(false);
+    setEditingPostId(null);
   }
 
   function openPersona() {
@@ -499,17 +503,26 @@ function PlannerInner() {
           }`}
         >
           <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="brand-mark relative inline-block text-[clamp(1.5rem,5vw,2.25rem)] tracking-wide">
-                灵感笔记
-                <span
-                  className="absolute left-0 -bottom-0.5 h-0.5 w-10 rounded-full bg-[var(--coral)]"
-                  aria-hidden
-                />
-              </p>
-              <h1 className="mt-3 text-sm text-[var(--ink-soft)] sm:text-base">
-                创作管理你的灵感笔记
-              </h1>
+            <div className="flex min-w-0 items-start gap-3">
+              <img
+                src="/icon.svg"
+                alt=""
+                width={40}
+                height={40}
+                className="mt-0.5 size-9 shrink-0 rounded-[10px] shadow-[0_10px_24px_-12px_rgba(194,41,54,0.7)] ring-1 ring-black/5 sm:size-10 sm:rounded-[12px]"
+              />
+              <div className="min-w-0">
+                <p className="brand-mark relative inline-block text-[clamp(1.5rem,5vw,2.25rem)] tracking-wide">
+                  灵感笔记
+                  <span
+                    className="absolute left-0 -bottom-0.5 h-0.5 w-10 rounded-full bg-[var(--coral)]"
+                    aria-hidden
+                  />
+                </p>
+                <h1 className="mt-3 text-sm text-[var(--ink-soft)] sm:text-base">
+                  创作管理你的灵感笔记
+                </h1>
+              </div>
             </div>
             {authEnabled ? (
               user ? (
@@ -647,7 +660,7 @@ function PlannerInner() {
           </div>
         ) : generateOpen ? (
           <div className="result-enter pb-16">
-            <GeneratePanel onClose={closeGenerate} />
+            <GeneratePanel postId={editingPostId} onClose={closeGenerate} />
           </div>
         ) : personaOpen ? (
           <div className="result-enter pb-16">

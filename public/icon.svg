@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2555F"/>
+      <stop offset="55%" stop-color="#E23D4A"/>
+      <stop offset="100%" stop-color="#C22936"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#fff" stop-opacity="0.16"/>
+      <stop offset="42%" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0.2" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#FFFEFC"/>
+      <stop offset="100%" stop-color="#F1D8D0"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0.35" y1="0" x2="0.75" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#FFF3D2"/>
+      <stop offset="100%" stop-color="#F0C56A"/>
+    </linearGradient>
+    <filter id="bookShadow" x="-25%" y="-15%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="22" stdDeviation="18" flood-color="#8B1824" flood-opacity="0.3"/>
+    </filter>
+    <filter id="sparkGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="blur"/>
+      <feFlood flood-color="#FFE7A8" flood-opacity="0.9" result="color"/>
+      <feComposite in="color" in2="blur" operator="in" result="glow"/>
+      <feMerge>
+        <feMergeNode in="glow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#shine)"/>
+
+  <g filter="url(#bookShadow)">
+    <rect x="156" y="176" width="712" height="712" rx="148" fill="url(#page)"/>
+    <rect x="498" y="204" width="28" height="656" rx="14" fill="#D13240"/>
+    <path fill="#E23D4A" d="M498 860h28v58c0 20-22 32-38 18l-18-14V860Z"/>
+  </g>
+
+  <g filter="url(#sparkGlow)" transform="translate(512 470)">
+    <path fill="url(#spark)" d="M0-196C10-84 48-46 160 0 48 46 10 84 0 196-10 84-48 46-160 0-48-46-10-84 0-196Z"/>
+  </g>
+  <path fill="#FFF8E8" d="M738 268c3-24 10-34 34-36-24-2-31-12-34-36-3 24-10 34-34 36 24 2 31 12 34 36Z"/>
+  <path fill="#FFF8E8" d="M792 520c2-16 7-23 23-24-16-1-21-8-23-24-2 16-7 23-23 24 16 1 21 8 23 24Z"/>
+</svg>

@@ -21,6 +21,11 @@ function cloudCoverError(message: string): Error {
       "云端还没有封面表，请在 Supabase SQL Editor 执行 schema.sql（含 user_covers）",
     );
   }
+  if (/row-level security|RLS|permission denied|42501/i.test(message)) {
+    return new Error(
+      "封面表权限不足，请在 SQL Editor 执行 supabase/migration-fix-rls.sql",
+    );
+  }
   return new Error(message);
 }
 

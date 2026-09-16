@@ -78,10 +78,20 @@ function CopyBtn({ text, label }: { text: string; label?: string }) {
   );
 }
 
-export function GeneratePanel({ onClose }: { onClose?: () => void }) {
+export function GeneratePanel({
+  postId,
+  onClose,
+}: {
+  postId?: string | null;
+  onClose?: () => void;
+}) {
   const { state, setPostStatus, saveDraft } = useAppStore();
   const { requireAuth, user } = useAuth();
-  const post = state.posts.find((p) => p.id === state.selectedPostId) ?? null;
+  const lookupId = postId ?? state.selectedPostId;
+  const post =
+    state.posts.find((p) => p.id === lookupId) ??
+    state.workspaces.flatMap((w) => w.posts).find((p) => p.id === lookupId) ??
+    null;
   const [draftExtra, setDraftExtra] = useState("");
   const [note, setNote] = useState<GeneratedNote | null>(null);
   const [titleIndex, setTitleIndex] = useState(0);
@@ -856,7 +866,7 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
             onFocus={(e) => keepEditableInView(e.currentTarget)}
             disabled={bodyBusy}
             enterKeyHint="enter"
-            className="field-sizing-fixed min-h-48 max-h-[min(22rem,52svh)] scroll-mt-24 overflow-y-auto overscroll-contain bg-white/80 p-4 text-base leading-7 touch-manipulation md:max-h-[32rem]"
+            className="field-sizing-fixed min-h-72 max-h-[min(28rem,64svh)] scroll-mt-24 overflow-y-auto overscroll-contain bg-white/80 p-4 text-base leading-7 touch-manipulation md:min-h-96 md:max-h-[36rem]"
             placeholder="正文会出现在这里，也可以自己改。"
           />
         )}

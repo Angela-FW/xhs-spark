@@ -1,11 +1,11 @@
 {
-  "name": "重启笔记",
-  "short_name": "重启笔记",
-  "description": "小红书文案与一年内容规划工具",
+  "name": "灵感笔记",
+  "short_name": "灵感笔记",
+  "description": "创作管理你的灵感笔记。",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F7F1E8",
-  "theme_color": "#C45C48",
+  "background_color": "#FFF9F7",
+  "theme_color": "#E23D4A",
   "lang": "zh-CN",
   "icons": [
     {
@@ -18,7 +18,13 @@
       "src": "/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

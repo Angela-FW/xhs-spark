@@ -292,6 +292,53 @@ export function plannerHasContent(state: AppState): boolean {
   return plannerSubstanceScore(state) > 0;
 }
 
+/** Each saved persona starts with the first 4 weeks of notes. */
+export function seedWorkspaceNotes(ws: PersonaWorkspace): PersonaWorkspace {
+  if (ws.posts.length > 0) return ws;
+  const start = ws.calendarStart || defaultCalendarStart();
+  const cal = buildYearCalendar(start, ws.persona, INITIAL_PLAN_WEEKS);
+  return {
+    ...ws,
+    calendarStart: cal.startDate,
+    posts: cal.posts,
+    weekMeta: cal.weeks.map((w) => ({
+      week: w.week,
+      postsPerWeek: w.postsPerWeek,
+    })),
+    selectedPostId: cal.posts[0]?.id ?? null,
+  };
+}
+
+export function ensureInitialNotes(state: AppState): AppState {
+  const flushed = syncActiveWorkspace(state);
+  if (!flushed.workspaces.length) return flushed;
+  const workspaces = flushed.workspaces.map(seedWorkspaceNotes);
+  const activeId =
+    (flushed.activeWorkspaceId &&
+    workspaces.some((w) => w.id === flushed.activeWorkspaceId)
+      ? flushed.activeWorkspaceId
+      : null) ||
+    workspaces[0]?.id ||
+    null;
+  if (!activeId) return flushed;
+  const active = workspaces.find((w) => w.id === activeId)!;
+  const selected =
+    (flushed.selectedPostId &&
+    active.posts.some((p) => p.id === flushed.selectedPostId)
+      ? flushed.selectedPostId
+      : null) ||
+    active.selectedPostId ||
+    active.posts[0]?.id ||
+    null;
+  const nextActive = { ...active, selectedPostId: selected };
+  return {
+    ...flushed,
+    activeWorkspaceId: activeId,
+    workspaces: workspaces.map((w) => (w.id === activeId ? nextActive : w)),
+    ...mirrorFromWorkspace(nextActive),
+  };
+}
+
 /** Start a new persona workspace from a launch preset (keeps other workspaces). */
 export function startFromPreset(state: AppState, presetId: PresetId): AppState {
   const flushed = syncActiveWorkspace(state);
@@ -759,12 +806,12 @@ function migrateParsed(
         : workspaces[0]?.id ?? null;
     if (!activeId) return fallback;
     const active = workspaces.find((w) => w.id === activeId)!;
-    return {
+    return ensureInitialNotes({
       version: 4,
       activeWorkspaceId: activeId,
       workspaces,
       ...mirrorFromWorkspace(active),
-    };
+    });
   }
 
   const persona = ensurePersonaTopicSeeds(
@@ -991,7 +1038,7 @@ export function exportState(state: AppState): string {
 
 export function importState(json: string): AppState {
   const parsed = JSON.parse(json) as Partial<AppState> & { version: number };
-  return migrateParsed(parsed);
+  return ensureInitialNotes(migrateParsed(parsed));
 }
 
 export function updatePost(
