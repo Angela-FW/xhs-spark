@@ -17,11 +17,22 @@ export function flushPlannerCloud(state?: AppState): Promise<void> {
   return cloudFlushFn?.(state) ?? Promise.resolve();
 }
 
+async function requireAccessToken(): Promise<string> {
+  const sb = getSupabaseBrowser();
+  if (!sb) throw new Error("云端未配置");
+  const { data, error } = await sb.auth.getSession();
+  if (error) throw new Error(error.message);
+  const token = data.session?.access_token;
+  if (!token) throw new Error("未登录");
+  return token;
+}
+
 export async function fetchCloudState(
   userId: string,
 ): Promise<{ data: AppState; updatedAt: string } | null> {
   const sb = getSupabaseBrowser();
   if (!sb) return null;
+  await requireAccessToken();
   const { data, error } = await sb
     .from("planner_state")
     .select("data, updated_at")
@@ -81,6 +92,7 @@ export async function saveCloudState(
 ): Promise<string> {
   const sb = getSupabaseBrowser();
   if (!sb) throw new Error("云端未配置");
+  const token = await requireAccessToken();
   const updatedAt = new Date().toISOString();
   const row = {
     user_id: userId,
@@ -92,32 +104,37 @@ export async function saveCloudState(
     typeof document !== "undefined" && document.visibilityState === "hidden";
   const payload = JSON.stringify(row);
   if (hidden && payload.length < 60_000) {
-    const { data: sessionData } = await sb.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (token) {
-      const res = await fetch(
-        `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?on_conflict=user_id`,
-        {
-          method: "POST",
-          keepalive: true,
-          headers: {
-            apikey: supabaseAnonKey(),
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            Prefer: "resolution=merge-duplicates,return=minimal",
-          },
-          body: payload,
+    const res = await fetch(
+      `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?on_conflict=user_id`,
+      {
+        method: "POST",
+        keepalive: true,
+        headers: {
+          apikey: supabaseAnonKey(),
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal",
         },
-      );
-      if (res.ok) return updatedAt;
-    }
+        body: payload,
+      },
+    );
+    if (res.ok) return updatedAt;
   }
 
-  const { data, error } = await sb
-    .from("planner_state")
-    .upsert(row, { onConflict: "user_id" })
-    .select("updated_at")
-    .single();
-  if (error) throw new Error(error.message);
-  return (data?.updated_at as string) || updatedAt;
+  let lastErr: unknown;
+  for (let i = 0; i < 3; i++) {
+    const { data, error } = await sb
+      .from("planner_state")
+      .upsert(row, { onConflict: "user_id" })
+      .select("updated_at")
+      .single();
+    if (!error) return (data?.updated_at as string) || updatedAt;
+    lastErr = error;
+    await new Promise((resolve) => window.setTimeout(resolve, 300 * (i + 1)));
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error(lastErr && typeof lastErr === "object" && "message" in lastErr
+      ? String((lastErr as { message: string }).message)
+      : "云端保存失败");
 }

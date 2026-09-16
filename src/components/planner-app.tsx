@@ -148,10 +148,12 @@ function PersonaSwitcher({
 
 function CloudSyncBridge({
   onGateReady,
+  onSyncHint,
 }: {
   onGateReady: (ready: boolean) => void;
+  onSyncHint: (hint: string | null) => void;
 }) {
-  const { user, ready: authReady } = useAuth();
+  const { user, session, ready: authReady } = useAuth();
   const { state, ready, importJson } = useAppStore();
   const [cloudReady, setCloudReady] = useState(false);
   const pulling = useRef(false);
@@ -171,13 +173,14 @@ function CloudSyncBridge({
 
   pushNowRef.current = async (explicit?: AppState) => {
     const userId = userIdRef.current;
-    if (!userId || !pulledOk.current) return;
+    if (!userId) return;
     const next = syncActiveWorkspace(explicit ?? pendingPush.current ?? localRef.current);
     pendingPush.current = next;
     if (!plannerHasContent(next)) {
       pendingPush.current = null;
       return;
     }
+    if (!pulledOk.current) return;
     const fp = syncFingerprint(next);
     if (fp === lastPushedFp.current) {
       pendingPush.current = null;
@@ -218,12 +221,13 @@ function CloudSyncBridge({
       onGateReady(false);
       return;
     }
-    if (!user) {
+    if (!user || !session?.access_token) {
       lastPushedFp.current = "";
       lastPushedAt.current = "";
       pendingPush.current = null;
       pulledOk.current = false;
       setCloudReady(false);
+      onSyncHint(null);
       onGateReady(true);
       return;
     }
@@ -248,6 +252,7 @@ function CloudSyncBridge({
         const remoteFp = remoteState ? syncFingerprint(remoteState) : "";
         const remoteAt = remote?.updatedAt ?? "";
         pulledOk.current = true;
+        onSyncHint(null);
 
         const plan = resolvePlannerSync(local, remoteState);
         const canApply = !opts?.quiet || Date.now() >= ignoreReloadUntil.current;
@@ -266,6 +271,9 @@ function CloudSyncBridge({
         }
       } catch (err) {
         console.error("cloud pull failed", err);
+        if (!opts?.quiet) {
+          onSyncHint("云端同步失败，请刷新。未同步时各设备笔记不同。");
+        }
       } finally {
         if (syncRun.current === runId) {
           pulling.current = false;
@@ -316,7 +324,7 @@ function CloudSyncBridge({
       document.removeEventListener("visibilitychange", onVis);
       window.clearInterval(poll);
     };
-  }, [ready, authReady, user?.id, importJson, onGateReady]);
+  }, [ready, authReady, user?.id, session?.access_token, importJson, onGateReady, onSyncHint]);
 
   useEffect(() => {
     if (!ready || !user || !cloudReady || pulling.current) return;
@@ -386,6 +394,7 @@ function PlannerInner() {
   const { authEnabled, user, openAuth, signOut, ready: authReady } = useAuth();
   const [mounted, setMounted] = useState(false);
   const [cloudGateReady, setCloudGateReady] = useState(false);
+  const [syncHint, setSyncHint] = useState<string | null>(null);
   const [launching, setLaunching] = useState<{
     id: (typeof LAUNCH_PRESETS)[number]["id"];
     label: string;
@@ -453,7 +462,7 @@ function PlannerInner() {
 
   return (
     <div className="relative">
-      <CloudSyncBridge onGateReady={setCloudGateReady} />
+      <CloudSyncBridge onGateReady={setCloudGateReady} onSyncHint={setSyncHint} />
       <CoverKeysSyncBridge />
       <header className="hero-panel relative z-40 px-[max(1.25rem,4vw)] pb-4 pt-6 sm:pb-5 sm:pt-8">
         <div className="pointer-events-none absolute inset-0 isolate overflow-hidden" aria-hidden>
@@ -480,15 +489,26 @@ function PlannerInner() {
             </div>
             {authEnabled ? (
               user ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-10 shrink-0 rounded-xl px-4"
-                  onClick={() => void onSignOut()}
-                >
-                  退出 {user.email?.split("@")[0]}
-                </Button>
+                <div className="shrink-0 text-right">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-10 rounded-xl px-4"
+                    onClick={() => void onSignOut()}
+                  >
+                    退出 {user.email?.split("@")[0]}
+                  </Button>
+                  {syncHint ? (
+                    <p className="mt-1 max-w-[11rem] text-[11px] leading-4 text-[var(--coral)]">
+                      {syncHint}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] leading-4 text-[var(--ink-soft)]">
+                      云端已连接
+                    </p>
+                  )}
+                </div>
               ) : (
                 <div className="shrink-0 text-right">
                   <Button

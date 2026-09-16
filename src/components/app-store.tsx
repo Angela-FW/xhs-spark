@@ -38,6 +38,7 @@ import {
   updatePersonaFields,
   upsertSavedPersona,
 } from "@/lib/store";
+import { flushPlannerCloud } from "@/lib/cloud-state";
 import { applyPending, proposeFromFeedback, undoLastSnapshot } from "@/lib/calibrate";
 import type { CreatorPersona } from "@/lib/persona";
 import { MAX_SAVED_PERSONAS, MAX_CUSTOM_PERSONAS, customPersonaCount, type PresetId } from "@/lib/persona";
@@ -256,6 +257,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const next = savePostDraft(stateRef.current, postId, draft);
       flushLocal(next);
       setState(next);
+      void flushPlannerCloud(next);
       return next;
     },
     [],
