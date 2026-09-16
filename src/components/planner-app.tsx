@@ -15,6 +15,7 @@ import {
   saveCloudCoverKeys,
 } from "@/lib/cloud-cover-keys";
 import {
+  cloudErrorMessage,
   fetchCloudStateWithRetry,
   flushPlannerCloud,
   registerPlannerCloudFlush,
@@ -162,6 +163,7 @@ function CloudSyncBridge({
   const syncRun = useRef(0);
   const localRef = useRef(state);
   const userIdRef = useRef(user?.id);
+  const tokenRef = useRef(session?.access_token);
   const lastPushedFp = useRef("");
   const lastPushedAt = useRef("");
   const pendingPush = useRef<AppState | null>(null);
@@ -170,6 +172,7 @@ function CloudSyncBridge({
   const pushNowRef = useRef<(explicit?: AppState) => Promise<void>>(async () => {});
   localRef.current = state;
   userIdRef.current = user?.id;
+  tokenRef.current = session?.access_token;
 
   pushNowRef.current = async (explicit?: AppState) => {
     const userId = userIdRef.current;
@@ -192,13 +195,15 @@ function CloudSyncBridge({
     ignoreReloadUntil.current = Date.now() + 8000;
     let saved = false;
     try {
-      const updatedAt = await saveCloudState(userId, next);
+      const updatedAt = await saveCloudState(userId, next, tokenRef.current);
       lastPushedFp.current = fp;
       lastPushedAt.current = updatedAt;
       saved = true;
+      onSyncHint(null);
     } catch (err) {
       console.error("cloud save failed", err);
       pendingPush.current = next;
+      onSyncHint(cloudErrorMessage(err, "云端保存"));
     } finally {
       pushing.current = false;
     }
@@ -243,18 +248,30 @@ function CloudSyncBridge({
         setCloudReady(false);
       }
       try {
-        const remote = await fetchCloudStateWithRetry(userId);
+        const remote = await fetchCloudStateWithRetry(userId, session?.access_token);
         if (cancelled || syncRun.current !== runId) return;
         const local = syncActiveWorkspace(localRef.current);
-        const remoteState = remote?.data
-          ? importState(JSON.stringify(remote.data))
-          : null;
+        let remoteState = null;
+        try {
+          remoteState = remote?.data
+            ? importState(JSON.stringify(remote.data))
+            : null;
+        } catch (err) {
+          console.error("import cloud state failed", err);
+          throw new Error("云端笔记格式无法读取");
+        }
         const remoteFp = remoteState ? syncFingerprint(remoteState) : "";
         const remoteAt = remote?.updatedAt ?? "";
         pulledOk.current = true;
         onSyncHint(null);
 
-        const plan = resolvePlannerSync(local, remoteState);
+        let plan;
+        try {
+          plan = resolvePlannerSync(local, remoteState);
+        } catch (err) {
+          console.error("merge cloud state failed", err);
+          throw new Error("云端笔记合并失败");
+        }
         const canApply = !opts?.quiet || Date.now() >= ignoreReloadUntil.current;
         if (plan.applyLocal && canApply) {
           suppressPushUntil.current = Date.now() + 2000;
@@ -267,12 +284,19 @@ function CloudSyncBridge({
         }
         if (plan.upload) {
           pendingPush.current = plan.upload;
-          await pushNowRef.current(plan.upload);
+          try {
+            await pushNowRef.current(plan.upload);
+          } catch (err) {
+            console.error("cloud save after pull failed", err);
+            if (!opts?.quiet) {
+              onSyncHint(cloudErrorMessage(err, "云端保存"));
+            }
+          }
         }
       } catch (err) {
         console.error("cloud pull failed", err);
         if (!opts?.quiet) {
-          onSyncHint("云端同步失败，请刷新。未同步时各设备笔记不同。");
+          onSyncHint(cloudErrorMessage(err, "云端读取"));
         }
       } finally {
         if (syncRun.current === runId) {
