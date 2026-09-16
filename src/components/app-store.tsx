@@ -39,6 +39,7 @@ import {
   upsertSavedPersona,
 } from "@/lib/store";
 import { flushPlannerCloud } from "@/lib/cloud-state";
+import { clearAllCoverImages, deleteCoverImage } from "@/lib/cover-persist";
 import { applyPending, proposeFromFeedback, undoLastSnapshot } from "@/lib/calibrate";
 import type { CreatorPersona } from "@/lib/persona";
 import { MAX_SAVED_PERSONAS, MAX_CUSTOM_PERSONAS, customPersonaCount, type PresetId } from "@/lib/persona";
@@ -62,6 +63,8 @@ type StoreApi = {
       body: string;
       tags: string[];
       extra?: string;
+      coverPrompt?: string;
+      hasCover?: boolean;
     },
   ) => AppState;
   submitFeedback: (entry: Omit<FeedbackEntry, "id" | "createdAt">) => void;
@@ -252,6 +255,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         body: string;
         tags: string[];
         extra?: string;
+        coverPrompt?: string;
+        hasCover?: boolean;
       },
     ) => {
       const next = savePostDraft(stateRef.current, postId, draft);
@@ -388,6 +393,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const deletePost = useCallback((postId: string) => {
+    void deleteCoverImage(postId).catch((err) => {
+      console.error("delete cover failed", err);
+    });
     setState((s) => deleteCalendarPost(s, postId));
   }, []);
 
@@ -407,6 +415,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const resetAll = useCallback(() => {
     clearPlannerStorage();
+    void clearAllCoverImages().catch((err) => {
+      console.error("clear covers failed", err);
+    });
     setState(createInitialState());
   }, []);
 

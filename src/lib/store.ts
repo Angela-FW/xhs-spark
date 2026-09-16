@@ -1229,6 +1229,8 @@ export function savePostDraft(
     body: string;
     tags: string[];
     extra?: string;
+    coverPrompt?: string;
+    hasCover?: boolean;
   },
 ): AppState {
   const post = state.posts.find((p) => p.id === postId);
@@ -1249,6 +1251,12 @@ export function savePostDraft(
       body: draft.body,
       tags: draft.tags,
       extra: draft.extra?.trim() || undefined,
+      coverPrompt:
+        draft.coverPrompt !== undefined
+          ? draft.coverPrompt.trim() || undefined
+          : post.draft?.coverPrompt,
+      hasCover:
+        draft.hasCover !== undefined ? draft.hasCover : post.draft?.hasCover,
     },
   });
 }

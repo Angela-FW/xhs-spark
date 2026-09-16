@@ -16,6 +16,7 @@ import { generateNoteBodyForPost } from "@/lib/note-ai";
 import {
   generateCoverImage,
 } from "@/lib/cover-image";
+import { loadCoverImageUrl, persistCoverImage } from "@/lib/cover-persist";
 import {
   hasUsableCoverKeys,
   loadCoverKeys,
@@ -39,6 +40,24 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+
+function keepEditableInView(el: HTMLElement) {
+  const align = () => {
+    const vv = window.visualViewport;
+    const rect = el.getBoundingClientRect();
+    if (!vv) {
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+    const top = vv.offsetTop + 12;
+    const bottom = vv.offsetTop + vv.height - 12;
+    if (rect.top < top || rect.bottom > bottom) {
+      el.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  };
+  align();
+  window.setTimeout(align, 350);
+}
 
 function CopyBtn({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -81,22 +100,30 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
   const [localEnvReady, setLocalEnvReady] = useState(false);
   const [pendingCoverSeed, setPendingCoverSeed] = useState<number | null>(null);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [saving, setSaving] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const bodyReqId = useRef(0);
   const requireAuthRef = useRef(requireAuth);
   const draftExtraRef = useRef(draftExtra);
+  const coverPromptRef = useRef(coverPrompt);
   const noteRef = useRef(note);
   const postRef = useRef(post);
   const titleIndexRef = useRef(titleIndex);
   const saveDraftRef = useRef(saveDraft);
   const insightsRef = useRef(state.insights);
+  const personaRef = useRef(state.persona);
+  const coverPersistRef = useRef(Promise.resolve());
+  const resultUrlRef = useRef(resultUrl);
   requireAuthRef.current = requireAuth;
   draftExtraRef.current = draftExtra;
+  coverPromptRef.current = coverPrompt;
   noteRef.current = note;
   postRef.current = post;
   titleIndexRef.current = titleIndex;
   saveDraftRef.current = saveDraft;
   insightsRef.current = state.insights;
+  personaRef.current = state.persona;
+  resultUrlRef.current = resultUrl;
   const hasCoverKey = hasUsableCoverKeys();
 
   useEffect(() => {
@@ -122,73 +149,79 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
   }, []);
 
   useEffect(() => {
+    const currentPost = postRef.current;
+    const persona = personaRef.current;
     setTitleSeed(0);
     setBodySeed(0);
     setSeed(0);
-    setResultUrl(null);
     setGenError(null);
     setBodyHint(null);
     setJustGenerated(false);
     setBodyBusy(false);
     const reqId = ++bodyReqId.current;
 
-    const hasSavedBody = Boolean(post?.draft?.titles?.length && post.draft.body?.trim());
-    if (hasSavedBody && post?.draft) {
+    const hasSavedBody = Boolean(
+      currentPost?.draft?.titles?.length && currentPost.draft.body?.trim(),
+    );
+    if (hasSavedBody && currentPost?.draft) {
       setNote({
-        titles: post.draft.titles,
-        body: post.draft.body,
-        tags: post.draft.tags,
+        titles: currentPost.draft.titles,
+        body: currentPost.draft.body,
+        tags: currentPost.draft.tags,
         coverIdeas: [],
         coverPrompt: "",
       });
-      setTitleIndex(post.draft.titleIndex ?? 0);
-      setDraftExtra(post.draft.extra ?? "");
-      setCoverPrompt("");
+      setTitleIndex(currentPost.draft.titleIndex ?? 0);
+      setDraftExtra(currentPost.draft.extra ?? "");
       return;
     }
 
-    if (post?.status === "published") {
+    if (currentPost?.status === "published") {
       const shell = generateNoteFromPost(
-        post,
-        state.persona,
-        post.draft?.extra ?? "",
+        currentPost,
+        persona,
+        currentPost.draft?.extra ?? "",
       );
       setNote({
         ...shell,
-        titles: post.draft?.titles?.length ? post.draft.titles : shell.titles,
-        body: post.draft?.body ?? "",
-        tags: post.draft?.tags ?? shell.tags,
+        titles: currentPost.draft?.titles?.length
+          ? currentPost.draft.titles
+          : shell.titles,
+        body: currentPost.draft?.body ?? "",
+        tags: currentPost.draft?.tags ?? shell.tags,
       });
-      setTitleIndex(post.draft?.titleIndex ?? 0);
-      setDraftExtra(post.draft?.extra ?? "");
-      setCoverPrompt("");
+      setTitleIndex(currentPost.draft?.titleIndex ?? 0);
+      setDraftExtra(currentPost.draft?.extra ?? "");
       return;
     }
 
-    if (!post) {
+    if (!currentPost) {
       setNote(null);
       setTitleIndex(0);
       setDraftExtra("");
-      setCoverPrompt("");
       return;
     }
 
-    const shell = generateNoteFromPost(post, state.persona, post.draft?.extra ?? "");
+    const shell = generateNoteFromPost(
+      currentPost,
+      persona,
+      currentPost.draft?.extra ?? "",
+    );
     const keepTitles =
-      post.draft?.titles?.length ? post.draft.titles : shell.titles;
+      currentPost.draft?.titles?.length ? currentPost.draft.titles : shell.titles;
     setNote({ ...shell, titles: keepTitles, body: "" });
-    setTitleIndex(post.draft?.titleIndex ?? 0);
-    setDraftExtra(post.draft?.extra ?? "");
-    setCoverPrompt("");
+    setTitleIndex(currentPost.draft?.titleIndex ?? 0);
+    setDraftExtra(currentPost.draft?.extra ?? "");
     setBodyBusy(true);
     setBodyHint("正在用模型生成正文…");
 
     const title =
-      keepTitles[post.draft?.titleIndex ?? 0] ?? keepTitles[0] ?? post.titleHint;
-    const persona = state.persona;
-    const extra = post.draft?.extra ?? "";
-    const targetPost = post;
-    const insightFacts = state.insights.map((i) => ({
+      keepTitles[currentPost.draft?.titleIndex ?? 0] ??
+      keepTitles[0] ??
+      currentPost.titleHint;
+    const extra = currentPost.draft?.extra ?? "";
+    const targetPost = currentPost;
+    const insightFacts = insightsRef.current.map((i) => ({
       id: i.id,
       raw: i.raw,
       polished: i.polished,
@@ -243,7 +276,35 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
         if (reqId === bodyReqId.current) setBodyBusy(false);
       }
     })();
-  }, [post?.id, state.persona]);
+    // Only reload the editor when switching notes. Cloud/persona object
+    // identity changes must not reset caret, selection, or in-progress edits.
+  }, [post?.id]);
+
+  useEffect(() => {
+    setCoverPrompt(post?.draft?.coverPrompt ?? "");
+    resultUrlRef.current = null;
+    setResultUrl(null);
+    if (!post?.id) return;
+    const postId = post.id;
+    let cancelled = false;
+    void loadCoverImageUrl(postId)
+      .then((url) => {
+        if (cancelled) {
+          if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+          return;
+        }
+        if (url) {
+          resultUrlRef.current = url;
+          setResultUrl(url);
+        }
+      })
+      .catch((err) => {
+        console.error("load cover failed", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [post?.id]);
 
   useEffect(() => {
     return () => {
@@ -256,12 +317,17 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
     const currentNote = noteRef.current;
     if (!current || current.status === "published" || !currentNote) return;
     const extra = draftExtraRef.current.trim() || undefined;
+    const coverPromptValue = coverPromptRef.current.trim() || undefined;
+    const hasCover =
+      Boolean(resultUrlRef.current) || Boolean(current.draft?.hasCover);
     const prev = current.draft;
     if (
       prev &&
       prev.body === currentNote.body &&
       prev.titleIndex === titleIndexRef.current &&
       (prev.extra ?? undefined) === extra &&
+      (prev.coverPrompt ?? undefined) === coverPromptValue &&
+      Boolean(prev.hasCover) === hasCover &&
       prev.titles.length === currentNote.titles.length &&
       prev.titles.every((t, i) => t === currentNote.titles[i]) &&
       prev.tags.length === currentNote.tags.length &&
@@ -275,13 +341,67 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
       body: currentNote.body,
       tags: currentNote.tags,
       extra: draftExtraRef.current,
+      coverPrompt: coverPromptRef.current,
+      hasCover,
     });
     void flushPlannerCloud(next);
     return next;
   }, []);
 
-  function persistAndClose() {
+  function writeCoverDraft(postId: string, hasCover = true) {
+    const current = postRef.current;
+    const currentNote = noteRef.current;
+    if (!currentNote || !current || current.status === "published") return;
+    saveDraftRef.current(postId, {
+      titles: currentNote.titles,
+      titleIndex: titleIndexRef.current,
+      body: currentNote.body,
+      tags: currentNote.tags,
+      extra: draftExtraRef.current,
+      coverPrompt: coverPromptRef.current,
+      hasCover,
+    });
+  }
+
+  function rememberCover(postId: string, url: string) {
+    const task = persistCoverImage(postId, url)
+      .then(() => {
+        writeCoverDraft(postId, true);
+      })
+      .catch((err) => {
+        console.error("persist cover failed", err);
+        setGenError(
+          err instanceof Error
+            ? err.message
+            : "封面已生成，但保存失败，离开后可能丢失",
+        );
+      });
+    coverPersistRef.current = task;
+    return task;
+  }
+
+  async function persistAndClose(opts?: { requireCloud?: boolean }) {
     persistDraft();
+    const current = postRef.current;
+    const url = resultUrlRef.current;
+    setSaving(true);
+    try {
+      await coverPersistRef.current;
+      if (current && url) {
+        await persistCoverImage(current.id, url);
+        writeCoverDraft(current.id, true);
+      }
+    } catch (err) {
+      console.error("persist cover failed", err);
+      setGenError(
+        err instanceof Error
+          ? err.message
+          : "封面未同步到云端，请检查网络后重试",
+      );
+      if (opts?.requireCloud) return;
+    } finally {
+      setSaving(false);
+    }
     onClose?.();
   }
 
@@ -308,7 +428,6 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
       const titles = prev.titles.map((t, i) => (i === index ? value : t));
       return { ...prev, titles };
     });
-    setTitleIndex(index);
   }
 
   function updateBody(value: string) {
@@ -438,7 +557,9 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
       try {
         const url = await composeTypographicCover(parseCoverBrief(userPrompt));
         if (resultUrl?.startsWith("blob:")) URL.revokeObjectURL(resultUrl);
+        resultUrlRef.current = url;
         setResultUrl(url);
+        void rememberCover(post.id, url);
       } catch (err) {
         setGenError(err instanceof Error ? err.message : "封面排版失败");
       } finally {
@@ -473,7 +594,9 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
         url = withText;
       }
       if (resultUrl?.startsWith("blob:")) URL.revokeObjectURL(resultUrl);
+      resultUrlRef.current = url;
       setResultUrl(url);
+      void rememberCover(post.id, url);
     } catch (err) {
       setGenError(err instanceof Error ? err.message : "生图失败");
     } finally {
@@ -486,7 +609,13 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
       <div className="space-y-4">
         {onClose ? (
           <div className="studio-shell sticky top-2 z-20 -mt-2 flex items-center gap-3 rounded-2xl p-2">
-            <Button type="button" size="sm" variant="outline" onClick={persistAndClose}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => void persistAndClose()}
+            >
               ← 返回笔记日历
             </Button>
           </div>
@@ -514,7 +643,13 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
       />
       {onClose ? (
         <div className="studio-shell sticky top-2 z-20 -mt-2 flex items-center justify-between gap-3 rounded-2xl p-2">
-          <Button type="button" size="sm" variant="outline" onClick={persistAndClose}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={saving}
+            onClick={() => void persistAndClose()}
+          >
             ← 返回日历
           </Button>
           {post.status === "published" ? (
@@ -524,15 +659,16 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
           ) : (
             <>
               <p className="truncate text-sm text-[var(--ink-soft)]">
-                {user ? "保存后同步到云端" : "关闭时自动保存草稿"}
+                {user ? "保存后同步到云端（含封面）" : "关闭时自动保存草稿"}
               </p>
               <Button
                 type="button"
                 size="sm"
                 className="bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
-                onClick={persistAndClose}
+                disabled={saving}
+                onClick={() => void persistAndClose({ requireCloud: true })}
               >
-                保存并返回
+                {saving ? "保存中…" : "保存并返回"}
               </Button>
             </>
           )}
@@ -600,14 +736,14 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
             </div>
           </div>
           <p className="mt-0.5 text-xs text-[var(--ink-soft)]">
-            点选一条作为当前标题；也可直接改字。换标题或点「重新生成正文」都会按当前标题重写。
+            点左侧圆点选用标题（会按该标题重写正文）；点文字只改字，不会换选中。
           </p>
         </div>
         <ul className="space-y-2">
           {note.titles.map((t, i) => (
             <li key={i}>
               <div
-                className={`flex items-center gap-2 rounded-xl border px-2 py-2 ${
+                className={`flex items-center gap-1 rounded-xl border py-1 pr-2 ${
                   titleIndex === i
                     ? "border-[var(--coral)] bg-[var(--coral)]/8"
                     : "border-transparent bg-white/60"
@@ -617,19 +753,20 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
                   type="button"
                   aria-label={`选用标题 ${i + 1}`}
                   onClick={() => selectTitle(i)}
-                  className={`size-4 shrink-0 rounded-full border ${
-                    titleIndex === i
-                      ? "border-[var(--coral)] bg-[var(--coral)]"
-                      : "border-[var(--ink-soft)]/40 bg-white"
-                  }`}
-                />
+                  className="flex size-10 shrink-0 items-center justify-center"
+                >
+                  <span
+                    className={`size-4 rounded-full border ${
+                      titleIndex === i
+                        ? "border-[var(--coral)] bg-[var(--coral)]"
+                        : "border-[var(--ink-soft)]/40 bg-white"
+                    }`}
+                  />
+                </button>
                 <Input
                   value={t}
-                  onFocus={() => {
-                    if (i !== titleIndex) selectTitle(i);
-                  }}
                   onChange={(e) => updateTitle(i, e.target.value)}
-                  className="border-0 bg-transparent shadow-none focus-visible:ring-0"
+                  className="h-10 border-0 bg-transparent shadow-none touch-manipulation focus-visible:ring-0"
                 />
               </div>
             </li>
@@ -666,7 +803,8 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
             id="extra"
             value={draftExtra}
             onChange={(e) => setDraftExtra(e.target.value)}
-            className="min-h-32 bg-white/80"
+            onFocus={(e) => keepEditableInView(e.currentTarget)}
+            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain bg-white/80 touch-manipulation"
             placeholder="越具体越好：离职第几天、投递/已读不回、猎头、正在做的项目名和进展。写完后点下方按钮，会写进正文。"
           />
           <p className="text-xs text-[var(--ink-soft)]">
@@ -715,8 +853,10 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
             id="note-body"
             value={note.body}
             onChange={(e) => updateBody(e.target.value)}
+            onFocus={(e) => keepEditableInView(e.currentTarget)}
             disabled={bodyBusy}
-            className="min-h-48 bg-white/80 p-4 text-sm leading-7"
+            enterKeyHint="enter"
+            className="field-sizing-fixed min-h-48 max-h-[min(22rem,52svh)] scroll-mt-24 overflow-y-auto overscroll-contain bg-white/80 p-4 text-base leading-7 touch-manipulation md:max-h-[32rem]"
             placeholder="正文会出现在这里，也可以自己改。"
           />
         )}
@@ -780,7 +920,8 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
             id="cover-prompt"
             value={coverPrompt}
             onChange={(e) => setCoverPrompt(e.target.value)}
-            className="min-h-32 bg-white"
+            onFocus={(e) => keepEditableInView(e.currentTarget)}
+            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain bg-white touch-manipulation"
             placeholder={coverPromptPlaceholderForPersona(state.persona)}
           />
           <p className="text-xs text-[var(--ink-soft)]">
@@ -846,10 +987,13 @@ export function GeneratePanel({ onClose }: { onClose?: () => void }) {
             titleIndex,
             body: note.body,
             tags: note.tags,
-            extra: draftExtra,
-          });
+          extra: draftExtra,
+          coverPrompt,
+          hasCover: Boolean(resultUrl) || Boolean(post.draft?.hasCover),
+        });
           const published = setPostStatus(post.id, "published");
           void flushPlannerCloud(published);
+          if (resultUrl) void rememberCover(post.id, resultUrl);
           setConfirmPublish(false);
         }}
         onCancel={() => setConfirmPublish(false)}

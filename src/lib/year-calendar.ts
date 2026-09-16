@@ -28,6 +28,9 @@ export type PostDraft = {
   body: string;
   tags: string[];
   extra?: string;
+  /** User cover prompt; image bytes live in IndexedDB + Supabase `user_covers`. */
+  coverPrompt?: string;
+  hasCover?: boolean;
 };
 
 export type CalendarPost = {

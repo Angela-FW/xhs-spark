@@ -37,6 +37,8 @@ export function syncFingerprint(state: AppState): string {
           body: p.draft?.body ?? "",
           titles: p.draft?.titles ?? [],
           extra: p.draft?.extra ?? "",
+          hasCover: Boolean(p.draft?.hasCover),
+          coverPrompt: p.draft?.coverPrompt ?? "",
           materials: p.materials?.length ?? 0,
           publishedAt: p.publishedAt ?? "",
         })),

@@ -39,7 +39,7 @@ npm run dev -- --port 43123 --hostname 127.0.0.1
 
 1. **Supabase（免费项目）**
    - 创建项目 → Settings → API，复制 Project URL 与 `anon` key
-   - SQL Editor 执行仓库里的 [`supabase/schema.sql`](supabase/schema.sql)（含 `planner_state` 与 `user_cover_keys`）
+   - SQL Editor 执行仓库里的 [`supabase/schema.sql`](supabase/schema.sql)（含 `planner_state`、`user_cover_keys`、`user_covers`）。已建过库的项目补跑 [`supabase/migration-user-covers.sql`](supabase/migration-user-covers.sql)
    - Authentication → Providers → Email：建议关掉 **Confirm email**（个人用更省事）
    - 把 `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` 写入 `.env.local` 与 Netlify 环境变量
 
@@ -52,7 +52,7 @@ npm run dev -- --port 43123 --hostname 127.0.0.1
    - 生图：每人自备 [硅基流动](https://cloud.siliconflow.cn) API Key（Kolors 免费，需实名）；注册弹窗或生成页填写，登录后写入 Supabase
    - 站点**不会**用共享服务端 Key 代付生图额度。本地调试可把你自己的 Key 写在 `.env.local` 的 `SILICONFLOW_API_KEY`，仅本机有效
 
-登录后：规划数据与生图 Key 都会同步到 Supabase。
+登录后：规划数据、封面图与生图 Key 都会同步到 Supabase。
 
 ## 发文节奏
 
