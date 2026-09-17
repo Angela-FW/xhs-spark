@@ -65,6 +65,7 @@ type StoreApi = {
       extra?: string;
       coverPrompt?: string;
       hasCover?: boolean;
+      coverUpdatedAt?: string;
     },
   ) => AppState;
   submitFeedback: (entry: Omit<FeedbackEntry, "id" | "createdAt">) => void;
@@ -257,6 +258,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         extra?: string;
         coverPrompt?: string;
         hasCover?: boolean;
+        coverUpdatedAt?: string;
       },
     ) => {
       const next = savePostDraft(stateRef.current, postId, draft);

@@ -16,7 +16,11 @@ import { generateNoteBodyForPost } from "@/lib/note-ai";
 import {
   generateCoverImage,
 } from "@/lib/cover-image";
-import { loadCoverImageUrl, persistCoverImage } from "@/lib/cover-persist";
+import {
+  loadCoverImageUrl,
+  persistCoverImage,
+  readCoverBlob,
+} from "@/lib/cover-persist";
 import {
   hasUsableCoverKeys,
   loadCoverKeys,
@@ -123,6 +127,8 @@ export function GeneratePanel({
   const insightsRef = useRef(state.insights);
   const personaRef = useRef(state.persona);
   const coverPersistRef = useRef(Promise.resolve());
+  const coverBlobRef = useRef<Blob | null>(null);
+  const coverCloudOkRef = useRef(false);
   const resultUrlRef = useRef(resultUrl);
   const persistTimerRef = useRef<number>(0);
   requireAuthRef.current = requireAuth;
@@ -295,6 +301,8 @@ export function GeneratePanel({
   useEffect(() => {
     setCoverPrompt(post?.draft?.coverPrompt ?? "");
     resultUrlRef.current = null;
+    coverBlobRef.current = null;
+    coverCloudOkRef.current = false;
     setResultUrl(null);
     if (!post?.id) return;
     const postId = post.id;
@@ -343,6 +351,7 @@ export function GeneratePanel({
     if (!currentNote && !extra && !coverPromptValue && !current.draft) return;
     const hasCover =
       Boolean(resultUrlRef.current) || Boolean(current.draft?.hasCover);
+    const coverUpdatedAt = current.draft?.coverUpdatedAt;
     const prev = current.draft;
     if (
       prev &&
@@ -351,6 +360,7 @@ export function GeneratePanel({
       (prev.extra ?? undefined) === extra &&
       (prev.coverPrompt ?? undefined) === coverPromptValue &&
       Boolean(prev.hasCover) === hasCover &&
+      (prev.coverUpdatedAt ?? undefined) === coverUpdatedAt &&
       prev.titles.length === titles.length &&
       prev.titles.every((t, i) => t === titles[i]) &&
       prev.tags.length === tags.length &&
@@ -366,6 +376,7 @@ export function GeneratePanel({
       extra: draftExtraRef.current,
       coverPrompt: coverPromptRef.current,
       hasCover,
+      coverUpdatedAt,
     });
     const saved = next.posts.find((p) => p.id === current.id);
     if (saved) postRef.current = saved;
@@ -378,11 +389,15 @@ export function GeneratePanel({
     persistTimerRef.current = window.setTimeout(() => persistDraft(), 500);
   }
 
-  function writeCoverDraft(postId: string, hasCover = true) {
+  function writeCoverDraft(
+    postId: string,
+    hasCover = true,
+    coverUpdatedAt?: string,
+  ) {
     const current = postRef.current;
     const currentNote = noteRef.current;
     if (!currentNote || !current || current.status === "published") return;
-    saveDraftRef.current(postId, {
+    return saveDraftRef.current(postId, {
       titles: currentNote.titles,
       titleIndex: titleIndexRef.current,
       body: currentNote.body,
@@ -390,36 +405,64 @@ export function GeneratePanel({
       extra: draftExtraRef.current,
       coverPrompt: coverPromptRef.current,
       hasCover,
+      coverUpdatedAt,
     });
   }
 
   function rememberCover(postId: string, url: string) {
-    const task = persistCoverImage(postId, url)
-      .then(() => {
-        writeCoverDraft(postId, true);
-      })
-      .catch((err) => {
-        console.error("persist cover failed", err);
-        setGenError(
-          err instanceof Error
-            ? err.message
-            : "封面已生成，但保存失败，离开后可能丢失",
-        );
-      });
-    coverPersistRef.current = task;
+    coverCloudOkRef.current = false;
+    const task = (async () => {
+      let blob = coverBlobRef.current;
+      if (!blob) {
+        blob = await readCoverBlob(url);
+        coverBlobRef.current = blob;
+      }
+      const updatedAt = await persistCoverImage(postId, blob);
+      coverCloudOkRef.current = true;
+      writeCoverDraft(postId, true, updatedAt);
+    })().catch((err) => {
+      coverCloudOkRef.current = false;
+      console.error("persist cover failed", err);
+      setGenError(
+        err instanceof Error
+          ? err.message
+          : "封面已生成，但保存失败，离开后可能丢失",
+      );
+      throw err;
+    });
+    coverPersistRef.current = task.then(
+      () => undefined,
+      () => undefined,
+    );
     return task;
+  }
+
+  async function showGeneratedCover(postId: string, url: string) {
+    const blob = await readCoverBlob(url);
+    coverBlobRef.current = blob;
+    coverCloudOkRef.current = false;
+    if (resultUrlRef.current?.startsWith("blob:") && resultUrlRef.current !== url) {
+      URL.revokeObjectURL(resultUrlRef.current);
+    }
+    resultUrlRef.current = url;
+    setResultUrl(url);
+    void rememberCover(postId, url);
   }
 
   async function persistAndClose(opts?: { requireCloud?: boolean }) {
     persistDraft();
     const current = postRef.current;
-    const url = resultUrlRef.current;
+    const requireCloud = opts?.requireCloud ?? Boolean(user);
     setSaving(true);
     try {
       await coverPersistRef.current;
-      if (current && url) {
-        await persistCoverImage(current.id, url);
-        writeCoverDraft(current.id, true);
+      if (current && coverBlobRef.current && !coverCloudOkRef.current) {
+        const updatedAt = await persistCoverImage(
+          current.id,
+          coverBlobRef.current,
+        );
+        coverCloudOkRef.current = true;
+        writeCoverDraft(current.id, true, updatedAt);
       }
     } catch (err) {
       console.error("persist cover failed", err);
@@ -428,7 +471,7 @@ export function GeneratePanel({
           ? err.message
           : "封面未同步到云端，请检查网络后重试",
       );
-      if (opts?.requireCloud) return;
+      if (requireCloud) return;
     } finally {
       setSaving(false);
     }
@@ -436,7 +479,17 @@ export function GeneratePanel({
   }
 
   useEffect(() => {
-    const onPageHide = () => persistDraft();
+    const onPageHide = () => {
+      persistDraft();
+      const current = postRef.current;
+      const blob = coverBlobRef.current;
+      if (current && blob && !coverCloudOkRef.current) {
+        void persistCoverImage(current.id, blob).then((updatedAt) => {
+          coverCloudOkRef.current = true;
+          writeCoverDraft(current.id, true, updatedAt);
+        });
+      }
+    };
     const onVis = () => {
       if (document.visibilityState === "hidden") persistDraft();
     };
@@ -590,10 +643,7 @@ export function GeneratePanel({
       setBusy(true);
       try {
         const url = await composeTypographicCover(parseCoverBrief(userPrompt));
-        if (resultUrl?.startsWith("blob:")) URL.revokeObjectURL(resultUrl);
-        resultUrlRef.current = url;
-        setResultUrl(url);
-        void rememberCover(post.id, url);
+        await showGeneratedCover(post.id, url);
       } catch (err) {
         setGenError(err instanceof Error ? err.message : "封面排版失败");
       } finally {
@@ -627,10 +677,7 @@ export function GeneratePanel({
         if (withText !== url && url.startsWith("blob:")) URL.revokeObjectURL(url);
         url = withText;
       }
-      if (resultUrl?.startsWith("blob:")) URL.revokeObjectURL(resultUrl);
-      resultUrlRef.current = url;
-      setResultUrl(url);
-      void rememberCover(post.id, url);
+      await showGeneratedCover(post.id, url);
     } catch (err) {
       setGenError(err instanceof Error ? err.message : "生图失败");
     } finally {
@@ -647,7 +694,7 @@ export function GeneratePanel({
               type="button"
               size="sm"
               variant="outline"
-              disabled={saving}
+              disabled={saving || busy}
               onClick={() => void persistAndClose()}
             >
               ← 返回笔记日历
@@ -681,7 +728,7 @@ export function GeneratePanel({
             type="button"
             size="sm"
             variant="outline"
-            disabled={saving}
+            disabled={saving || busy}
             onClick={() => void persistAndClose()}
           >
             ← 返回日历
@@ -699,7 +746,7 @@ export function GeneratePanel({
                 type="button"
                 size="sm"
                 className="bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
-                disabled={saving}
+                disabled={saving || busy}
                 onClick={() => void persistAndClose({ requireCloud: true })}
               >
                 {saving ? "保存中…" : "保存并返回"}
@@ -1035,7 +1082,7 @@ export function GeneratePanel({
         });
           const published = setPostStatus(post.id, "published");
           void flushPlannerCloud(published);
-          if (resultUrl) void rememberCover(post.id, resultUrl);
+          if (coverBlobRef.current) void rememberCover(post.id, resultUrl ?? "");
           setConfirmPublish(false);
         }}
         onCancel={() => setConfirmPublish(false)}

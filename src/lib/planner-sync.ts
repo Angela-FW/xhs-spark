@@ -39,6 +39,7 @@ export function syncFingerprint(state: AppState): string {
           titles: p.draft?.titles ?? [],
           extra: p.draft?.extra ?? "",
           hasCover: Boolean(p.draft?.hasCover),
+          coverUpdatedAt: p.draft?.coverUpdatedAt ?? "",
           coverPrompt: p.draft?.coverPrompt ?? "",
           materials: p.materials?.length ?? 0,
           publishedAt: p.publishedAt ?? "",
@@ -85,6 +86,14 @@ function pickLongerText(a?: string, b?: string): string | undefined {
   return left.length >= right.length ? left : right;
 }
 
+function pickLaterIso(a?: string, b?: string): string | undefined {
+  const left = a?.trim() ?? "";
+  const right = b?.trim() ?? "";
+  if (!left) return right || undefined;
+  if (!right) return left || undefined;
+  return left >= right ? left : right;
+}
+
 function mergeDrafts(a?: PostDraft, b?: PostDraft): PostDraft | undefined {
   if (!a) return b;
   if (!b) return a;
@@ -103,6 +112,7 @@ function mergeDrafts(a?: PostDraft, b?: PostDraft): PostDraft | undefined {
     extra: pickLongerText(a.extra, b.extra),
     coverPrompt: pickLongerText(a.coverPrompt, b.coverPrompt),
     hasCover: Boolean(a.hasCover || b.hasCover),
+    coverUpdatedAt: pickLaterIso(a.coverUpdatedAt, b.coverUpdatedAt),
   };
 }
 

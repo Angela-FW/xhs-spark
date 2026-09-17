@@ -31,6 +31,8 @@ export type PostDraft = {
   /** User cover prompt; image bytes live in IndexedDB + Supabase `user_covers`. */
   coverPrompt?: string;
   hasCover?: boolean;
+  /** ISO time of the latest persisted cover; used to invalidate per-device cache. */
+  coverUpdatedAt?: string;
 };
 
 export function postDraftHasUserInputs(draft?: PostDraft): boolean {

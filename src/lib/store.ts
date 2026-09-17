@@ -1280,6 +1280,7 @@ export function savePostDraft(
     extra?: string;
     coverPrompt?: string;
     hasCover?: boolean;
+    coverUpdatedAt?: string;
   },
 ): AppState {
   const post = state.posts.find((p) => p.id === postId);
@@ -1311,6 +1312,10 @@ export function savePostDraft(
       coverPrompt,
       hasCover:
         draft.hasCover !== undefined ? draft.hasCover : post.draft?.hasCover,
+      coverUpdatedAt:
+        draft.coverUpdatedAt !== undefined
+          ? draft.coverUpdatedAt
+          : post.draft?.coverUpdatedAt,
     },
   });
 }
