@@ -23,11 +23,18 @@ import {
   subscribePlannerState,
 } from "@/lib/cloud-state";
 import { loadCoverKeys, mergeCoverKeys, saveCoverKeys } from "@/lib/cover-keys";
-import { resolvePlannerSync, syncFingerprint } from "@/lib/planner-sync";
+import {
+  preserveInsightDeletions,
+  readOpenEditorDraft,
+  resolvePlannerSync,
+  sealPlannerSyncPlan,
+  syncFingerprint,
+} from "@/lib/planner-sync";
 import {
   importState,
   plannerHasContent,
   PLANNER_STORAGE_CLEARED_EVENT,
+  readLivePlannerState,
   syncActiveWorkspace,
   type AppState,
 } from "@/lib/store";
@@ -155,7 +162,7 @@ function CloudSyncBridge({
   onSyncHint: (hint: string | null) => void;
 }) {
   const { user, session, ready: authReady } = useAuth();
-  const { state, ready, importJson } = useAppStore();
+  const { state, ready, updatePlannerState } = useAppStore();
   const [cloudReady, setCloudReady] = useState(false);
   const pulling = useRef(false);
   const pushing = useRef(false);
@@ -177,7 +184,11 @@ function CloudSyncBridge({
   pushNowRef.current = async (explicit?: AppState) => {
     const userId = userIdRef.current;
     if (!userId) return;
-    const next = syncActiveWorkspace(explicit ?? pendingPush.current ?? localRef.current);
+    const picked = syncActiveWorkspace(
+      explicit ?? pendingPush.current ?? readLivePlannerState() ?? localRef.current,
+    );
+    const live = readLivePlannerState();
+    const next = live ? preserveInsightDeletions(picked, live) : picked;
     pendingPush.current = next;
     if (!plannerHasContent(next)) {
       pendingPush.current = null;
@@ -226,7 +237,7 @@ function CloudSyncBridge({
       onGateReady(false);
       return;
     }
-    if (!user || !session?.access_token) {
+    if (!user || !tokenRef.current) {
       lastPushedFp.current = "";
       lastPushedAt.current = "";
       pendingPush.current = null;
@@ -248,9 +259,11 @@ function CloudSyncBridge({
         setCloudReady(false);
       }
       try {
-        const remote = await fetchCloudStateWithRetry(userId, session?.access_token);
+        const remote = await fetchCloudStateWithRetry(userId, tokenRef.current);
         if (cancelled || syncRun.current !== runId) return;
-        const local = syncActiveWorkspace(localRef.current);
+        const local = syncActiveWorkspace(
+          readLivePlannerState() ?? localRef.current,
+        );
         let remoteState = null;
         try {
           remoteState = remote?.data
@@ -267,7 +280,12 @@ function CloudSyncBridge({
 
         let plan;
         try {
-          plan = resolvePlannerSync(local, remoteState);
+          plan = sealPlannerSyncPlan(
+            resolvePlannerSync(local, remoteState),
+            local,
+            remoteFp,
+            readOpenEditorDraft(),
+          );
         } catch (err) {
           console.error("merge cloud state failed", err);
           throw new Error("云端笔记合并失败");
@@ -275,17 +293,36 @@ function CloudSyncBridge({
         const canApply = !opts?.quiet || Date.now() >= ignoreReloadUntil.current;
         if (plan.applyLocal && canApply) {
           suppressPushUntil.current = Date.now() + 2000;
-          lastPushedFp.current = syncFingerprint(plan.applyLocal);
           if (remoteAt) lastPushedAt.current = remoteAt;
-          importJson(JSON.stringify(plan.applyLocal), { force: true });
+          // Functional update: an absolute replace would discard a delete
+          // already queued in this turn and paint the inspiration back.
+          updatePlannerState((current) => {
+            const base = syncActiveWorkspace(current);
+            const liveNow = readLivePlannerState();
+            const seeded = liveNow ? preserveInsightDeletions(base, liveNow) : base;
+            const refreshed = sealPlannerSyncPlan(
+              resolvePlannerSync(seeded, remoteState),
+              seeded,
+              remoteFp,
+              readOpenEditorDraft(),
+            );
+            if (!refreshed.applyLocal) return current;
+            const painted = preserveInsightDeletions(refreshed.applyLocal, seeded);
+            lastPushedFp.current = syncFingerprint(painted);
+            return painted;
+          });
         } else if (!opts?.quiet) {
           lastPushedFp.current = remoteFp || syncFingerprint(plan.upload ?? local);
           if (remoteAt) lastPushedAt.current = remoteAt;
         }
         if (plan.upload) {
-          pendingPush.current = plan.upload;
+          const liveNow = syncActiveWorkspace(
+            readLivePlannerState() ?? localRef.current,
+          );
+          const upload = preserveInsightDeletions(plan.upload, liveNow);
+          pendingPush.current = upload;
           try {
-            await pushNowRef.current(plan.upload);
+            await pushNowRef.current(upload);
           } catch (err) {
             console.error("cloud save after pull failed", err);
             if (!opts?.quiet) {
@@ -316,7 +353,9 @@ function CloudSyncBridge({
       }
     }
 
-    void syncFromCloud();
+    // Token refresh must not tear the editor down. The access token lives in
+    // tokenRef and is read on each pull; restarting this effect blanks the page.
+    void syncFromCloud(pulledOk.current ? { quiet: true } : undefined);
 
     const pullQuiet = () => {
       if (cancelled || pulling.current) return;
@@ -348,7 +387,7 @@ function CloudSyncBridge({
       document.removeEventListener("visibilitychange", onVis);
       window.clearInterval(poll);
     };
-  }, [ready, authReady, user?.id, session?.access_token, importJson, onGateReady, onSyncHint]);
+  }, [ready, authReady, user?.id, updatePlannerState, onGateReady, onSyncHint]);
 
   useEffect(() => {
     if (!ready || !user || !cloudReady || pulling.current) return;
@@ -425,7 +464,9 @@ function PlannerInner() {
     label: string;
   } | null>(null);
   const bootReady = storeReady && authReady && cloudGateReady;
-  const needsOnboarding = bootReady && !state.activeWorkspaceId;
+  const needsOnboarding =
+    bootReady &&
+    (authEnabled ? !user || !state.activeWorkspaceId : !state.activeWorkspaceId);
 
   useEffect(() => {
     setMounted(true);
@@ -466,6 +507,10 @@ function PlannerInner() {
 
   async function onPickLaunch(preset: (typeof LAUNCH_PRESETS)[number]) {
     if (launching) return;
+    if (authEnabled && !user) {
+      openAuth("login");
+      return;
+    }
     setLaunching({ id: preset.id, label: preset.label });
     const reduceMotion =
       typeof window !== "undefined" &&
@@ -612,16 +657,24 @@ function PlannerInner() {
             </div>
           ) : null}
 
-          {!bootReady || heroSupport ? (
+          {(!bootReady && !generateOpen) || heroSupport ? (
             <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[var(--ink-soft)]">
-              {!bootReady ? "加载中…" : heroSupport}
+              {!bootReady && !generateOpen ? "加载中…" : heroSupport}
             </p>
           ) : null}
         </div>
       </header>
 
       <div className="mx-auto w-full max-w-7xl px-[max(1rem,4vw)]">
-        {!bootReady ? (
+        {generateOpen ? (
+          <div className="result-enter pb-16">
+            <GeneratePanel
+              postId={editingPostId}
+              onClose={closeGenerate}
+              onOpenPost={openGenerate}
+            />
+          </div>
+        ) : !bootReady ? (
           <div className="studio-shell mb-16 rounded-2xl px-6 py-12 text-center text-sm text-[var(--ink-soft)]">
             正在同步你的规划…
           </div>
@@ -657,10 +710,6 @@ function PlannerInner() {
                 </li>
               ))}
             </ul>
-          </div>
-        ) : generateOpen ? (
-          <div className="result-enter pb-16">
-            <GeneratePanel postId={editingPostId} onClose={closeGenerate} />
           </div>
         ) : personaOpen ? (
           <div className="result-enter pb-16">

@@ -26,19 +26,28 @@ import {
   importState,
   loadState,
   plannerHasContent,
+  publishLivePlannerState,
   appendNextCalendarWeek,
   rebuildCalendarFromPersona,
   rollUnpublishedSchedule,
+  assignPostCollection,
+  createNoteCollection,
+  deleteNoteCollection,
+  renameNoteCollection,
   savePostDraft,
   saveState,
   selectSavedPersona,
   setPostPublishStatus,
   startFromPreset,
   deleteCalendarPost,
+  readLivePlannerState,
+  rememberDeletedInsightId,
+  syncActiveWorkspace,
   updatePersonaFields,
   upsertSavedPersona,
 } from "@/lib/store";
 import { flushPlannerCloud } from "@/lib/cloud-state";
+import { preserveInsightDeletions } from "@/lib/planner-sync";
 import { clearAllCoverImages, deleteCoverImage } from "@/lib/cover-persist";
 import { applyPending, proposeFromFeedback, undoLastSnapshot } from "@/lib/calibrate";
 import type { CreatorPersona } from "@/lib/persona";
@@ -64,10 +73,15 @@ type StoreApi = {
       tags: string[];
       extra?: string;
       coverPrompt?: string;
-      hasCover?: boolean;
-      coverUpdatedAt?: string;
-    },
-  ) => AppState;
+        hasCover?: boolean;
+        coverUpdatedAt?: string;
+        userEdited?: boolean;
+      },
+    ) => AppState;
+  createCollection: (name: string) => { id?: string; error?: string };
+  renameCollection: (id: string, name: string) => { error?: string };
+  deleteCollection: (id: string) => void;
+  setPostCollection: (postId: string, collectionId: string | null) => void;
   submitFeedback: (entry: Omit<FeedbackEntry, "id" | "createdAt">) => void;
   setPending: (pending: PendingCalibration | null) => void;
   confirmPending: () => void;
@@ -92,6 +106,7 @@ type StoreApi = {
   deletePost: (postId: string) => void;
   exportJson: () => string;
   importJson: (json: string, opts?: { force?: boolean }) => void;
+  updatePlannerState: (recipe: (current: AppState) => AppState) => void;
   resetAll: () => void;
 };
 
@@ -109,6 +124,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const stateRef = useRef(state);
   hydratedRef.current = hydrated;
   stateRef.current = state;
+  if (hydrated) {
+    const live = readLivePlannerState();
+    const liveIds = new Set(live?.deletedInsightIds ?? []);
+    const renderedIds = new Set(state.deletedInsightIds ?? []);
+    const liveColIds = new Set(live?.deletedCollectionIds ?? []);
+    const renderedColIds = new Set(state.deletedCollectionIds ?? []);
+    const droppingDeletion =
+      !!live &&
+      live.activeWorkspaceId === state.activeWorkspaceId &&
+      ([...liveIds].some((id) => !renderedIds.has(id)) ||
+        [...liveColIds].some((id) => !renderedColIds.has(id)));
+    if (!droppingDeletion) publishLivePlannerState(state);
+  }
 
   useEffect(() => {
     try {
@@ -187,6 +215,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!hydrated) return;
+    const live = readLivePlannerState();
+    const next = live ? preserveInsightDeletions(state, live) : state;
+    const lostDeletion =
+      next.insights.length !== state.insights.length ||
+      (next.deletedInsightIds ?? []).some(
+        (id) => !(state.deletedInsightIds ?? []).includes(id),
+      ) ||
+      (next.collections ?? []).length !== (state.collections ?? []).length ||
+      (next.deletedCollectionIds ?? []).some(
+        (id) => !(state.deletedCollectionIds ?? []).includes(id),
+      ) ||
+      next.posts.some(
+        (post, index) => post.collectionId !== state.posts[index]?.collectionId,
+      );
+    if (lostDeletion) {
+      setState(next);
+      return;
+    }
     try {
       saveState(state);
     } catch (err) {
@@ -202,11 +248,38 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setState((s) => ({ ...s, insights: [...cards, ...s.insights] }));
   }, []);
 
+  const flushLocal = (next: AppState) => {
+    stateRef.current = next;
+    publishLivePlannerState(next);
+    if (!hydratedRef.current) return;
+    try {
+      saveState(next);
+    } catch (err) {
+      console.error("saveState failed", err);
+    }
+  };
+
   const deleteInsight = useCallback((insightId: string) => {
-    setState((s) => ({
-      ...s,
-      insights: s.insights.filter((i) => i.id !== insightId),
-    }));
+    const drop = (current: AppState) =>
+      syncActiveWorkspace({
+        ...current,
+        insights: current.insights.filter((i) => i.id !== insightId),
+        deletedInsightIds: rememberDeletedInsightId(
+          current.deletedInsightIds,
+          insightId,
+        ),
+      });
+    // Publish before React flushes. A cloud pull finishing in between
+    // otherwise merges the pre-delete snapshot and writes it back.
+    const eager = drop(stateRef.current);
+    flushLocal(eager);
+    void flushPlannerCloud(eager);
+    setState((current) => {
+      const next = drop(current);
+      flushLocal(next);
+      void flushPlannerCloud(next);
+      return next;
+    });
   }, []);
 
   const assignInsight = useCallback((insightId: string, postId: string) => {
@@ -226,16 +299,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       );
     });
   }, []);
-
-  const flushLocal = (next: AppState) => {
-    stateRef.current = next;
-    if (!hydratedRef.current) return;
-    try {
-      saveState(next);
-    } catch (err) {
-      console.error("saveState failed", err);
-    }
-  };
 
   const setPostStatus = useCallback(
     (postId: string, status: "planned" | "drafted" | "published") => {
@@ -259,6 +322,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         coverPrompt?: string;
         hasCover?: boolean;
         coverUpdatedAt?: string;
+        userEdited?: boolean;
       },
     ) => {
       const next = savePostDraft(stateRef.current, postId, draft);
@@ -266,6 +330,46 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setState(next);
       void flushPlannerCloud(next);
       return next;
+    },
+    [],
+  );
+
+  const createCollection = useCallback((name: string) => {
+    const result = createNoteCollection(stateRef.current, name);
+    if (result.error || !result.id) return { error: result.error ?? "创建失败" };
+    flushLocal(result.state);
+    setState(result.state);
+    return { id: result.id };
+  }, []);
+
+  const renameCollection = useCallback((id: string, name: string) => {
+    const result = renameNoteCollection(stateRef.current, id, name);
+    if (result.error) return { error: result.error };
+    if (result.state === stateRef.current) return {};
+    flushLocal(result.state);
+    setState(result.state);
+    return {};
+  }, []);
+
+  const deleteCollection = useCallback((id: string) => {
+    const drop = (current: AppState) => deleteNoteCollection(current, id);
+    const eager = drop(stateRef.current);
+    flushLocal(eager);
+    void flushPlannerCloud(eager);
+    setState((current) => {
+      const next = drop(current);
+      flushLocal(next);
+      void flushPlannerCloud(next);
+      return next;
+    });
+  }, []);
+
+  const setPostCollection = useCallback(
+    (postId: string, collectionId: string | null) => {
+      const next = assignPostCollection(stateRef.current, postId, collectionId);
+      if (next === stateRef.current) return;
+      flushLocal(next);
+      setState(next);
     },
     [],
   );
@@ -415,6 +519,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const updatePlannerState = useCallback(
+    (recipe: (current: AppState) => AppState) => {
+      setState((current) => recipe(current));
+    },
+    [],
+  );
+
   const resetAll = useCallback(() => {
     clearPlannerStorage();
     void clearAllCoverImages().catch((err) => {
@@ -433,6 +544,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       assignInsight,
       setPostStatus,
       saveDraft,
+      createCollection,
+      renameCollection,
+      deleteCollection,
+      setPostCollection,
       submitFeedback,
       setPending,
       confirmPending,
@@ -451,6 +566,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       deletePost,
       exportJson,
       importJson,
+      updatePlannerState,
       resetAll,
     }),
     [
@@ -462,6 +578,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       assignInsight,
       setPostStatus,
       saveDraft,
+      createCollection,
+      renameCollection,
+      deleteCollection,
+      setPostCollection,
       submitFeedback,
       setPending,
       confirmPending,
@@ -480,6 +600,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       deletePost,
       exportJson,
       importJson,
+      updatePlannerState,
       resetAll,
     ],
   );

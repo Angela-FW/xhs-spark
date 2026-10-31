@@ -6,7 +6,7 @@ import { useAuth } from "@/components/auth-provider";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SwipeDeleteRow } from "@/components/swipe-delete-row";
 import { pillarLabel } from "@/lib/persona";
-import { mondayOnOrAfter, weekStartForWeek } from "@/lib/year-calendar";
+import { mondayOfContainingWeek, weekStartForWeek } from "@/lib/year-calendar";
 import { Button } from "@/components/ui/button";
 
 export function CalendarBoard({
@@ -15,6 +15,9 @@ export function CalendarBoard({
   onOpenGenerate: (postId: string) => void;
 }) {
   const { state, setSelectedPostId, generateMoreWeek, deletePost } = useAppStore();
+  const collectionName = new Map(
+    (state.collections ?? []).map((collection) => [collection.id, collection.name]),
+  );
   const { requireAuth } = useAuth();
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
@@ -45,7 +48,7 @@ export function CalendarBoard({
             .filter((d): d is string => Boolean(d))
             .sort()[0];
           const weekDate = publishedMonday
-            ? mondayOnOrAfter(publishedMonday)
+            ? mondayOfContainingWeek(publishedMonday)
             : posts[0]?.weekStart ??
               weekStartForWeek(state.calendarStart, week);
           const isFrontier = week === absoluteMaxWeek;
@@ -91,6 +94,12 @@ export function CalendarBoard({
                       post.status === "published"
                         ? ""
                         : "bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]";
+                    const materialHint = post.materials.length
+                      ? `素材 ${post.materials.length}`
+                      : "";
+                    const seriesName = post.collectionId
+                      ? collectionName.get(post.collectionId)
+                      : undefined;
                     return (
                       <li key={post.id}>
                         <SwipeDeleteRow onDelete={() => setPendingDeleteId(post.id)}>
@@ -123,12 +132,16 @@ export function CalendarBoard({
                               <p className="mt-1 text-sm font-medium text-[var(--ink)]">
                                 {post.titleHint}
                               </p>
-                              <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ink-soft)]">
-                                {post.angle}
-                                {post.materials.length
-                                  ? ` · 素材 ${post.materials.length}`
-                                  : ""}
-                              </p>
+                              {seriesName ? (
+                                <p className="mt-0.5 text-xs leading-5 text-[var(--coral-deep)]">
+                                  合集 · {seriesName}
+                                </p>
+                              ) : null}
+                              {materialHint ? (
+                                <p className="mt-0.5 text-xs leading-5 text-[var(--ink-soft)]">
+                                  {materialHint}
+                                </p>
+                              ) : null}
                             </button>
                             <Button
                               type="button"

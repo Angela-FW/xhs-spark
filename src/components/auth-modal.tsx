@@ -67,7 +67,14 @@ export function AuthModal({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "操作失败");
+      const raw = err instanceof Error ? err.message : "操作失败";
+      if (/Failed to fetch|NetworkError|Load failed|network|502|连不上/i.test(raw)) {
+        setError(
+          "连不上登录服务。公网站点请确认已重新部署；本机开发若在国内需开代理。",
+        );
+      } else {
+        setError(raw);
+      }
     } finally {
       setBusy(false);
     }

@@ -1,49 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#F2555F"/>
-      <stop offset="55%" stop-color="#E23D4A"/>
-      <stop offset="100%" stop-color="#C22936"/>
+    <linearGradient id="bg" x1="0.2" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FBF7F4"/>
+      <stop offset="55%" stop-color="#F3E7E2"/>
+      <stop offset="100%" stop-color="#E8D4CC"/>
     </linearGradient>
-    <linearGradient id="shine" x1="0.5" y1="0" x2="0.5" y2="1">
-      <stop offset="0%" stop-color="#fff" stop-opacity="0.16"/>
-      <stop offset="42%" stop-color="#fff" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="page" x1="0.2" y1="0" x2="0.9" y2="1">
+    <radialGradient id="blush" cx="30%" cy="20%" r="60%">
+      <stop offset="0%" stop-color="#EFC4C8" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#EFC4C8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#FFFEFC"/>
-      <stop offset="100%" stop-color="#F1D8D0"/>
+      <stop offset="100%" stop-color="#F7EBE6"/>
     </linearGradient>
-    <linearGradient id="spark" x1="0.35" y1="0" x2="0.75" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="50%" stop-color="#FFF3D2"/>
-      <stop offset="100%" stop-color="#F0C56A"/>
-    </linearGradient>
-    <filter id="bookShadow" x="-25%" y="-15%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="22" stdDeviation="18" flood-color="#8B1824" flood-opacity="0.3"/>
-    </filter>
-    <filter id="sparkGlow" x="-60%" y="-60%" width="220%" height="220%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="blur"/>
-      <feFlood flood-color="#FFE7A8" flood-opacity="0.9" result="color"/>
-      <feComposite in="color" in2="blur" operator="in" result="glow"/>
-      <feMerge>
-        <feMergeNode in="glow"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
+    <filter id="lift" x="-18%" y="-18%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#7A4E46" flood-opacity="0.15"/>
     </filter>
   </defs>
 
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <rect width="1024" height="1024" fill="url(#shine)"/>
+  <rect width="1024" height="1024" fill="url(#blush)"/>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="none" stroke="#C22936" stroke-opacity="0.16" stroke-width="5"/>
 
-  <g filter="url(#bookShadow)">
-    <rect x="156" y="176" width="712" height="712" rx="148" fill="url(#page)"/>
-    <rect x="498" y="204" width="28" height="656" rx="14" fill="#D13240"/>
-    <path fill="#E23D4A" d="M498 860h28v58c0 20-22 32-38 18l-18-14V860Z"/>
+  <!-- literary journal -->
+  <g filter="url(#lift)">
+    <rect x="286" y="230" width="452" height="580" rx="28" fill="url(#sheet)"/>
+    <!-- soft spine shade -->
+    <rect x="286" y="230" width="36" height="580" rx="18" fill="#E23D4A"/>
+    <rect x="298" y="268" width="8" height="500" rx="4" fill="#FFFEFC" opacity="0.35"/>
+    <!-- bookmark tip -->
+    <path fill="#C22936" d="M286 780h36v48l-18-14-18 14z"/>
   </g>
 
-  <g filter="url(#sparkGlow)" transform="translate(512 470)">
-    <path fill="url(#spark)" d="M0-196C10-84 48-46 160 0 48 46 10 84 0 196-10 84-48 46-160 0-48-46-10-84 0-196Z"/>
+  <!-- delicate ruled lines -->
+  <g fill="none" stroke="#1F1A17" stroke-opacity="0.13" stroke-width="5" stroke-linecap="round">
+    <path d="M360 360h300"/>
+    <path d="M360 424h300"/>
+    <path d="M360 488h240"/>
   </g>
-  <path fill="#FFF8E8" d="M738 268c3-24 10-34 34-36-24-2-31-12-34-36-3 24-10 34-34 36 24 2 31 12 34 36Z"/>
-  <path fill="#FFF8E8" d="M792 520c2-16 7-23 23-24-16-1-21-8-23-24-2 16-7 23-23 24 16 1 21 8 23 24Z"/>
+
+  <!-- small coral ink mark (period / breath) -->
+  <circle cx="620" cy="560" r="10" fill="#E23D4A" opacity="0.9"/>
+  <path fill="#1F1A17" opacity="0.75" d="M372 620c78-6 150 8 224 4 18-1 28 8 16 14-70 8-148 2-220-4-16-1-26-10-20-14z"/>
+
+  <!-- quiet spark -->
+  <g transform="translate(680 330)" fill="#E23D4A">
+    <path d="M0-26C1.5-11 6-5.5 20 0 6 5.5 1.5 11 0 26-1.5 11-6 5.5-20 0-6-5.5-1.5-11 0-26Z"/>
+  </g>
 </svg>

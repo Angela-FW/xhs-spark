@@ -3,9 +3,12 @@ import {
   type ChatMessage,
   type FeedbackEntry,
   type InsightCard,
+  type NoteCollection,
   type PersonaWorkspace,
+  MAX_NOTE_COLLECTIONS,
   ensureInitialNotes,
   plannerSubstanceScore,
+  savePostDraft,
   syncActiveWorkspace,
 } from "@/lib/store";
 import { MAX_SAVED_PERSONAS } from "@/lib/persona";
@@ -41,9 +44,15 @@ export function syncFingerprint(state: AppState): string {
           hasCover: Boolean(p.draft?.hasCover),
           coverUpdatedAt: p.draft?.coverUpdatedAt ?? "",
           coverPrompt: p.draft?.coverPrompt ?? "",
+          userEdited: Boolean(p.draft?.userEdited),
           materials: p.materials?.length ?? 0,
           publishedAt: p.publishedAt ?? "",
+          collectionId: p.collectionId ?? "",
         })),
+      collections: [...(ws.collections ?? [])]
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map((c) => ({ id: c.id, name: c.name, updatedAt: c.updatedAt })),
+      deletedCollectionIds: [...(ws.deletedCollectionIds ?? [])].sort(),
       insights: [...(ws.insights ?? [])]
         .sort((a, b) => a.id.localeCompare(b.id))
         .map((i) => ({
@@ -51,6 +60,7 @@ export function syncFingerprint(state: AppState): string {
           raw: i.raw,
           polished: i.polished,
         })),
+      deletedInsightIds: [...(ws.deletedInsightIds ?? [])].sort(),
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return JSON.stringify({
@@ -113,7 +123,25 @@ function mergeDrafts(a?: PostDraft, b?: PostDraft): PostDraft | undefined {
     coverPrompt: pickLongerText(a.coverPrompt, b.coverPrompt),
     hasCover: Boolean(a.hasCover || b.hasCover),
     coverUpdatedAt: pickLaterIso(a.coverUpdatedAt, b.coverUpdatedAt),
+    userEdited: Boolean(a.userEdited || b.userEdited),
   };
+}
+
+function mergeCollectionFields(
+  a: CalendarPost,
+  b: CalendarPost,
+): Pick<CalendarPost, "collectionId" | "collectionSetAt"> {
+  const aAt = a.collectionSetAt ?? "";
+  const bAt = b.collectionSetAt ?? "";
+  if (aAt || bAt) {
+    const pick = aAt >= bAt ? a : b;
+    return {
+      collectionId: pick.collectionId,
+      collectionSetAt: pick.collectionSetAt,
+    };
+  }
+  const collectionId = a.collectionId || b.collectionId;
+  return collectionId ? { collectionId } : {};
 }
 
 function richerPost(a: CalendarPost, b: CalendarPost): CalendarPost {
@@ -121,8 +149,37 @@ function richerPost(a: CalendarPost, b: CalendarPost): CalendarPost {
   const other = winner === a ? b : a;
   return {
     ...winner,
+    ...mergeCollectionFields(a, b),
     draft: mergeDrafts(winner.draft, other.draft),
   };
+}
+
+const MAX_DELETED_COLLECTION_IDS = 200;
+
+function mergeDeletedCollectionIds(remote: string[], local: string[]): string[] {
+  return [...new Set([...local, ...remote])].slice(0, MAX_DELETED_COLLECTION_IDS);
+}
+
+function mergeNoteCollections(
+  remote: NoteCollection[],
+  local: NoteCollection[],
+  deleted: Set<string>,
+): NoteCollection[] {
+  const map = new Map<string, NoteCollection>();
+  for (const list of [remote, local]) {
+    for (const item of list) {
+      if (!item?.id || deleted.has(item.id)) continue;
+      const prev = map.get(item.id);
+      const stamp = item.updatedAt || item.createdAt || "";
+      const prevStamp = prev ? prev.updatedAt || prev.createdAt || "" : "";
+      if (!prev || stamp >= prevStamp) map.set(item.id, item);
+    }
+  }
+  return [...map.values()]
+    .sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    )
+    .slice(0, MAX_NOTE_COLLECTIONS);
 }
 
 function mergeById<T extends { id: string }>(left: T[], right: T[]): T[] {
@@ -220,9 +277,115 @@ function remapLocalWorkspaces(
   });
 }
 
+function mergeInsightLists(
+  remote: InsightCard[],
+  local: InsightCard[],
+  deletedInsightIds: string[],
+): InsightCard[] {
+  const deleted = new Set(deletedInsightIds);
+  return mergeById<InsightCard>(remote, local).filter((i) => !deleted.has(i.id));
+}
+
+function mergeDeletedInsightIds(remote: string[], local: string[]): string[] {
+  // Keep newest-first union; cap matches store.rememberDeletedInsightId.
+  return [...new Set([...local, ...remote])].slice(0, 500);
+}
+
+/**
+ * A cloud snapshot computed before a click must not bring those inspirations
+ * or collections back. Tombstones on `latest` win, including ones only on the
+ * active mirror.
+ */
+export function preserveInsightDeletions(incoming: AppState, latest: AppState): AppState {
+  const latestFlushed = syncActiveWorkspace(latest);
+  const incomingFlushed = syncActiveWorkspace(incoming);
+  const extra = new Map<string, string[]>();
+  const extraCollections = new Map<string, string[]>();
+  for (const ws of latestFlushed.workspaces) {
+    extra.set(ws.id, [...(ws.deletedInsightIds ?? [])]);
+    extraCollections.set(ws.id, [...(ws.deletedCollectionIds ?? [])]);
+  }
+  if (latestFlushed.activeWorkspaceId && latestFlushed.deletedInsightIds?.length) {
+    const id = latestFlushed.activeWorkspaceId;
+    extra.set(id, [...(extra.get(id) ?? []), ...latestFlushed.deletedInsightIds]);
+  }
+  if (latestFlushed.activeWorkspaceId && latestFlushed.deletedCollectionIds?.length) {
+    const id = latestFlushed.activeWorkspaceId;
+    extraCollections.set(id, [
+      ...(extraCollections.get(id) ?? []),
+      ...latestFlushed.deletedCollectionIds,
+    ]);
+  }
+  const workspaces = incomingFlushed.workspaces.map((ws) => {
+    const deletedInsightIds = mergeDeletedInsightIds(
+      extra.get(ws.id) ?? [],
+      ws.deletedInsightIds ?? [],
+    );
+    const deleted = new Set(deletedInsightIds);
+    const deletedCollectionIds = mergeDeletedCollectionIds(
+      extraCollections.get(ws.id) ?? [],
+      ws.deletedCollectionIds ?? [],
+    );
+    const deletedCollections = new Set(deletedCollectionIds);
+    const collections = (ws.collections ?? []).filter(
+      (c) => !deletedCollections.has(c.id),
+    );
+    const live = new Set(collections.map((c) => c.id));
+    return {
+      ...ws,
+      deletedInsightIds,
+      insights: (ws.insights ?? []).filter((i) => !deleted.has(String(i.id))),
+      deletedCollectionIds,
+      collections,
+      posts: ws.posts.map((post) =>
+        post.collectionId && !live.has(post.collectionId)
+          ? { ...post, collectionId: undefined }
+          : post,
+      ),
+    };
+  });
+  const active =
+    workspaces.find((w) => w.id === incomingFlushed.activeWorkspaceId) ?? null;
+  const mirrored: AppState = active
+    ? {
+        ...incomingFlushed,
+        workspaces,
+        insights: active.insights,
+        deletedInsightIds: active.deletedInsightIds,
+        collections: active.collections,
+        deletedCollectionIds: active.deletedCollectionIds,
+        posts: active.posts,
+      }
+    : { ...incomingFlushed, workspaces };
+  return syncActiveWorkspace(mirrored);
+}
+
 function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): PersonaWorkspace {
-  const posts = mergePostLists(remote.posts, local.posts);
-  const insights = mergeById<InsightCard>(remote.insights ?? [], local.insights ?? []);
+  const deletedCollectionIds = mergeDeletedCollectionIds(
+    remote.deletedCollectionIds ?? [],
+    local.deletedCollectionIds ?? [],
+  );
+  const deletedCols = new Set(deletedCollectionIds);
+  const collections = mergeNoteCollections(
+    remote.collections ?? [],
+    local.collections ?? [],
+    deletedCols,
+  );
+  const liveCollections = new Set(collections.map((c) => c.id));
+  const posts = mergePostLists(remote.posts, local.posts).map((post) =>
+    post.collectionId && !liveCollections.has(post.collectionId)
+      ? { ...post, collectionId: undefined }
+      : post,
+  );
+  const deletedInsightIds = mergeDeletedInsightIds(
+    remote.deletedInsightIds ?? [],
+    local.deletedInsightIds ?? [],
+  );
+  const insights = mergeInsightLists(
+    remote.insights ?? [],
+    local.insights ?? [],
+    deletedInsightIds,
+  );
   const feedback = mergeById<FeedbackEntry>(remote.feedback ?? [], local.feedback ?? []);
   const snapshots = mergeById(remote.snapshots ?? [], local.snapshots ?? []);
   const chat = mergeById<ChatMessage>(remote.chat ?? [], local.chat ?? []).sort((a, b) =>
@@ -239,6 +402,9 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     posts: local.posts,
     weekMeta: local.weekMeta,
     insights: local.insights,
+    deletedInsightIds: local.deletedInsightIds ?? [],
+    collections: local.collections ?? [],
+    deletedCollectionIds: local.deletedCollectionIds ?? [],
     feedback: local.feedback,
     weights: local.weights,
     pending: local.pending,
@@ -255,6 +421,9 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     posts: remote.posts,
     weekMeta: remote.weekMeta,
     insights: remote.insights,
+    deletedInsightIds: remote.deletedInsightIds ?? [],
+    collections: remote.collections ?? [],
+    deletedCollectionIds: remote.deletedCollectionIds ?? [],
     feedback: remote.feedback,
     weights: remote.weights,
     pending: remote.pending,
@@ -275,6 +444,9 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     id: remote.id,
     posts,
     insights,
+    deletedInsightIds,
+    collections,
+    deletedCollectionIds,
     feedback,
     snapshots,
     chat,
@@ -341,6 +513,9 @@ export function mergePlannerStates(local: AppState, remote: AppState): AppState 
     posts: nextActive?.posts ?? [],
     weekMeta: nextActive?.weekMeta ?? [],
     insights: nextActive?.insights ?? [],
+    deletedInsightIds: nextActive?.deletedInsightIds ?? [],
+    collections: nextActive?.collections ?? [],
+    deletedCollectionIds: nextActive?.deletedCollectionIds ?? [],
     feedback: nextActive?.feedback ?? [],
     weights: nextActive?.weights ?? remoteFlushed.weights,
     pending: remoteFlushed.pending ?? localFlushed.pending,
@@ -376,5 +551,55 @@ export function resolvePlannerSync(
   return {
     applyLocal: mergedFp === localFp ? null : merged,
     upload: mergedFp === remoteFp ? null : merged,
+  };
+}
+
+/** In-progress generate panel text. Wins over longer cloud copies of the same note. */
+export type OpenEditorSnapshot = {
+  postId: string;
+  draft: {
+    titles: string[];
+    titleIndex: number;
+    body: string;
+    tags: string[];
+    extra?: string;
+    coverPrompt?: string;
+    hasCover?: boolean;
+    coverUpdatedAt?: string;
+    userEdited?: boolean;
+  };
+};
+
+let readOpenEditor: (() => OpenEditorSnapshot | null) | null = null;
+
+export function registerOpenEditor(
+  read: (() => OpenEditorSnapshot | null) | null,
+) {
+  readOpenEditor = read;
+}
+
+export function readOpenEditorDraft(): OpenEditorSnapshot | null {
+  return readOpenEditor?.() ?? null;
+}
+
+/**
+ * Keep the note currently on screen. Length-based merge would otherwise
+ * restore an older, longer cloud body over a shorter edit.
+ */
+export function sealPlannerSyncPlan(
+  plan: PlannerSyncPlan,
+  local: AppState,
+  remoteFingerprint: string,
+  open: OpenEditorSnapshot | null,
+): PlannerSyncPlan {
+  if (!open) return plan;
+  const painted = savePostDraft(plan.applyLocal ?? local, open.postId, open.draft);
+  const uploaded = savePostDraft(plan.upload ?? painted, open.postId, open.draft);
+  const paintedFp = syncFingerprint(painted);
+  const uploadedFp = syncFingerprint(uploaded);
+  return {
+    applyLocal: paintedFp === syncFingerprint(local) ? null : painted,
+    upload:
+      remoteFingerprint && uploadedFp === remoteFingerprint ? null : uploaded,
   };
 }

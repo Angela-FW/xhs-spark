@@ -4,6 +4,7 @@ import {
   hasCfTextCreds,
   runCfText,
 } from "@/lib/cf-text";
+import { sanitizeSeriesContext } from "@/lib/collection-series";
 import { requireUserForAi } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
@@ -27,6 +28,12 @@ type NoteGenerateBody = {
   };
   extraNote?: string;
   previousBody?: string;
+  /** Keep the user's hand-edited sentences; only fold in new 补充当下情况. */
+  preserveUserEdit?: boolean;
+  series?: {
+    name?: string;
+    earlier?: { title?: string; excerpt?: string }[];
+  };
 };
 
 function cleanMaterials(list: string[]): string[] {
@@ -52,6 +59,21 @@ function formatRule(format: string, contentMix: string): string {
     return "8. 结构：先写此刻状态和具体发生 → 落到一个可核对的细节 → 轻轻给一个出口，不要文学比喻。";
   }
   return "8. 结构：当下状态（天数、投递、消息、心情）→ 具体发生了什么 → 若素材里有项目/动作就写开 → 一句收住。";
+}
+
+function compactText(value: string): string {
+  return value.replace(/\s/g, "").replace(/[，。！？、,.!?;；:："“”'‘’]/g, "");
+}
+
+/** Every line the user wrote must still be present. New facts may be added around them. */
+function keepsUserWording(previous: string, next: string): boolean {
+  const lines = previous
+    .split(/\n+/)
+    .map((line) => compactText(line))
+    .filter((line) => line.length >= 2);
+  if (!lines.length) return true;
+  const got = compactText(next);
+  return lines.every((line) => got.includes(line));
 }
 
 export async function POST(req: Request) {
@@ -95,28 +117,55 @@ export async function POST(req: Request) {
     .replace(/[ \t]+\n/g, "\n")
     .trim()
     .slice(0, 2500);
+  const preserveUserEdit = Boolean(input.preserveUserEdit) && Boolean(previousBody);
+  const series = sanitizeSeriesContext(input.series);
+  const seriesBlock = series
+    ? [
+        `【同合集已写内容】合集「${series.name}」，按时间从早到晚：`,
+        ...series.earlier.map((note, index) => {
+          const lines = [`${index + 1}. 标题：${note.title || "（无标题）"}`];
+          if (note.excerpt) lines.push(`已写：${note.excerpt}`);
+          return lines.join("\n");
+        }),
+      ].join("\n")
+    : "";
 
   const system = [
     "你是小红书博主，用第一人称写能直接发的日记体正文。",
     "硬性规则：",
     "1. 只输出正文，不要标题、不要话题标签、不要解释。",
     "2. 短句、频繁换行，一段一两句，段与段空一行。像自己打字，不像小作文。",
-    "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：数字、天数、项目名、岗位地点、猎头、已读不回。项目要写清做什么、解决什么问题，不要改名，不要删，不要「点到为止」。",
+    preserveUserEdit
+      ? "3. 【补充当下情况】里正文还没有的事实要补进去。已经出现过的不要重复写一遍。"
+      : "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：数字、天数、项目名、岗位地点、猎头、已读不回。项目要写清做什么、解决什么问题，不要改名，不要删，不要「点到为止」。",
     "4. 没有写过的经历、项目、对话、数量、时间不要编。素材少时就写眼前能核对的动作，不要用船、深海、被抛弃、海浪这类文学隐喻。",
     "5. 禁止空话：坚持不懈、不可思议、赋能、底层逻辑、一定要加油。规划黑话也不要：变量、节律、耗竭、复盘清单。",
-    "6. 必须写满 550～900 字，用完整句子，不要一行两三个词的提纲。专有名词可保留英文（AI Agent、PM、JD）。可用 0～3 个 emoji 做小节标记（如 💡✨），不要堆。",
-    "7. 若给了上一版正文：换开头和段落顺序，但【补充当下情况】【灵感素材】以及上一版里已经用上的这些事实，一条都不能丢。",
-    formatRule(format, contentMix),
-    "节奏参考（只学换行和具体，不要抄情节，更不要用下面的情节替换用户事实）：",
-    "又过了一周，投递还是这个节奏。",
-    "已读不回很常见，主动来的岗位匹配度也不高。",
-    "偶尔会闷一下，但当天该发的简历还是发完了。",
-    "",
-    "空档期没有空着。",
-    "把正在做的项目又推进了一版，把能写进简历的结果记下来。",
-    "",
-    "慢慢来，先把这件事做完整。",
-  ].join("\n");
+    preserveUserEdit
+      ? "6. 不要为了凑字数改写。长度跟着用户原文走。"
+      : "6. 必须写满 550～900 字，用完整句子，不要一行两三个词的提纲。专有名词可保留英文（AI Agent、PM、JD）。可用 0～3 个 emoji 做小节标记（如 💡✨），不要堆。",
+    preserveUserEdit
+      ? "7. 正文是用户已经亲手改过的成稿。必须原样保留用户的句子、换行和段落顺序。禁止换开头，禁止重排，禁止换成另一篇。只把【补充当下情况】里尚未写过的事实，用同样的口气补进最合适的位置。用户写过的句子不要改词。"
+      : "7. 若给了上一版正文：换开头和段落顺序，但【补充当下情况】【灵感素材】以及上一版里已经用上的这些事实，一条都不能丢。",
+    preserveUserEdit ? null : formatRule(format, contentMix),
+    series
+      ? preserveUserEdit
+        ? "9. 【同合集已写内容】只用来避免和前文矛盾。不得因此改写用户已经写好的句子。"
+        : "9. 若给了【同合集已写内容】：这是该合集的后续篇。口吻和已经发生的事实要接得上，不要把前面的场景再讲一遍，也不要推翻前面的说法。合集里没有、本篇素材也没有的新经历不要编。补充当下情况和灵感素材仍然优先。"
+      : null,
+    preserveUserEdit
+      ? null
+      : "节奏参考（只学换行和具体，不要抄情节，更不要用下面的情节替换用户事实）：",
+    preserveUserEdit ? null : "又过了一周，投递还是这个节奏。",
+    preserveUserEdit ? null : "已读不回很常见，主动来的岗位匹配度也不高。",
+    preserveUserEdit ? null : "偶尔会闷一下，但当天该发的简历还是发完了。",
+    preserveUserEdit ? null : "",
+    preserveUserEdit ? null : "空档期没有空着。",
+    preserveUserEdit ? null : "把正在做的项目又推进了一版，把能写进简历的结果记下来。",
+    preserveUserEdit ? null : "",
+    preserveUserEdit ? null : "慢慢来，先把这件事做完整。",
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
 
   const user = [
     extra
@@ -134,12 +183,17 @@ export async function POST(req: Request) {
     stage ? `阶段：${stage}` : "",
     voice ? `语气：${voice}` : "",
     audience ? `读者：${audience}` : "",
+    seriesBlock,
     previousBody
-      ? `上一版正文（请换一种叙述；上面的补充和灵感事实必须保留）：\n${previousBody}`
+      ? preserveUserEdit
+        ? `【用户已改过的正文】必须原样保留，只补进还没写过的补充事实：\n${previousBody}`
+        : `上一版正文（请换一种叙述；上面的补充和灵感事实必须保留）：\n${previousBody}`
       : "",
-    extra || materials.length
-      ? "请直接写正文。补充当下情况和灵感素材里的事实必须全部用上，不要因为重写而丢掉。"
-      : "请直接写正文。",
+    preserveUserEdit
+      ? "请输出补完的全文。用户原来的句子要还在，不要整篇重写。"
+      : extra || materials.length
+        ? "请直接写正文。补充当下情况和灵感素材里的事实必须全部用上，不要因为重写而丢掉。"
+        : "请直接写正文。",
   ]
     .filter(Boolean)
     .join("\n");
@@ -148,12 +202,22 @@ export async function POST(req: Request) {
     const { text, model } = await runCfText({
       system,
       user,
-      maxTokens: 1800,
-      temperature: 0.75,
+      maxTokens: preserveUserEdit ? 2200 : 1800,
+      temperature: preserveUserEdit ? 0.2 : 0.75,
     });
 
-    if (text.replace(/\s/g, "").length < 220) {
+    const prevLen = previousBody.replace(/\s/g, "").length;
+    const minLen = preserveUserEdit
+      ? Math.max(20, Math.min(220, Math.floor(prevLen * 0.5)))
+      : 220;
+    if (text.replace(/\s/g, "").length < minLen) {
       return NextResponse.json({ error: "模型返回过短" }, { status: 502 });
+    }
+    if (preserveUserEdit && !keepsUserWording(previousBody, text)) {
+      return NextResponse.json(
+        { error: "补充没能写进去，已保留你改过的正文" },
+        { status: 502 },
+      );
     }
 
     return NextResponse.json({ body: text, model });

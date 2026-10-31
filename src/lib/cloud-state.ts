@@ -3,6 +3,7 @@
 import type { AppState } from "@/lib/store";
 import { supabaseAnonKey, supabaseUrl } from "@/lib/cloud-env";
 import { getSupabaseBrowser } from "@/lib/supabase-browser";
+import { toSupabaseProxyUrl } from "@/lib/supabase-fetch";
 
 type CloudFlushFn = (state?: AppState) => Promise<void>;
 
@@ -40,8 +41,8 @@ export function cloudErrorMessage(err: unknown, action: string): string {
   if (/row-level security|RLS|permission denied|42501/i.test(raw)) {
     return "云端权限不足，请在 SQL Editor 执行 supabase/migration-fix-rls.sql。";
   }
-  if (/Failed to fetch|NetworkError|Load failed|network/i.test(raw)) {
-    return "网络连不上云端，请检查网络后刷新。";
+  if (/Failed to fetch|NetworkError|Load failed|network|连不上 Supabase/i.test(raw)) {
+    return "网络连不上云端，请检查网络后刷新。公网站点需重新部署后才走中转。";
   }
   const clipped = raw.replace(/\s+/g, " ").slice(0, 72);
   return `${action}失败：${clipped || "未知错误"}`;
@@ -63,7 +64,9 @@ export async function fetchCloudState(
   accessToken?: string,
 ): Promise<{ data: AppState; updatedAt: string } | null> {
   const token = await resolveAccessToken(accessToken);
-  const url = `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?user_id=eq.${encodeURIComponent(userId)}&select=data,updated_at`;
+  const url = toSupabaseProxyUrl(
+    `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?user_id=eq.${encodeURIComponent(userId)}&select=data,updated_at`,
+  );
   const res = await fetch(url, {
     headers: {
       apikey: supabaseAnonKey(),
@@ -104,28 +107,14 @@ export async function fetchCloudStateWithRetry(
   throw lastErr instanceof Error ? lastErr : new Error("cloud pull failed");
 }
 
+/** Realtime needs a direct wss:// to Supabase; skipped when using HTTP proxy. */
 export function subscribePlannerState(
-  userId: string,
+  _userId: string,
   onChange: () => void,
 ): () => void {
-  const sb = getSupabaseBrowser();
-  if (!sb) return () => {};
-  const channel = sb
-    .channel(`planner_state:${userId}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "planner_state",
-        filter: `user_id=eq.${userId}`,
-      },
-      () => onChange(),
-    )
-    .subscribe();
-  return () => {
-    void sb.removeChannel(channel);
-  };
+  void _userId;
+  void onChange;
+  return () => {};
 }
 
 export async function saveCloudState(
@@ -143,7 +132,9 @@ export async function saveCloudState(
   const payload = JSON.stringify(row);
   const hidden =
     typeof document !== "undefined" && document.visibilityState === "hidden";
-  const endpoint = `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?on_conflict=user_id`;
+  const endpoint = toSupabaseProxyUrl(
+    `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?on_conflict=user_id`,
+  );
   const headers = {
     apikey: supabaseAnonKey(),
     Authorization: `Bearer ${token}`,

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useAppStore } from "@/components/app-store";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { polishInsightCards } from "@/lib/insight-ai";
 import { processInsights, recommendPostsForInsight } from "@/lib/insights";
 import { insightPlaceholderForPersona, pillarLabel } from "@/lib/persona";
@@ -15,6 +16,10 @@ export function InsightInbox() {
   const [raw, setRaw] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const insights = state.insights.filter(
+    (insight) => !(state.deletedInsightIds ?? []).includes(insight.id),
+  );
 
   async function onProcess() {
     if (!raw.trim()) {
@@ -76,13 +81,13 @@ export function InsightInbox() {
         </div>
       </div>
 
-      {!state.insights.length ? (
+      {!insights.length ? (
         <div className="empty-panel rounded-2xl px-6 py-10 text-center text-sm text-[var(--ink-soft)]">
           还没有感悟。贴一段真实想法过来即可。
         </div>
       ) : (
         <ul className="space-y-4">
-          {state.insights.map((insight) => {
+          {insights.map((insight) => {
             const recs = recommendPostsForInsight(insight, state.posts);
             return (
               <li key={insight.id} className="studio-shell rounded-2xl p-4 sm:p-5">
@@ -96,11 +101,7 @@ export function InsightInbox() {
                     size="sm"
                     variant="ghost"
                     className="ml-auto text-[var(--ink-soft)] hover:text-[var(--coral)]"
-                    onClick={() => {
-                      if (confirm("确定删除这条感悟？")) {
-                        deleteInsight(insight.id);
-                      }
-                    }}
+                    onClick={() => setPendingDeleteId(insight.id)}
                   >
                     <Trash2 className="size-3.5" />
                     删除
@@ -147,6 +148,19 @@ export function InsightInbox() {
           })}
         </ul>
       )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteId)}
+        title="确定删除这条感悟？"
+        message="删除后不可恢复。"
+        confirmLabel="删除"
+        cancelLabel="取消"
+        danger
+        onConfirm={() => {
+          if (pendingDeleteId) deleteInsight(pendingDeleteId);
+          setPendingDeleteId(null);
+        }}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </div>
   );
 }

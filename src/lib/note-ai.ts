@@ -5,6 +5,7 @@ import {
   type GeneratedNote,
 } from "@/lib/note-gen";
 import { withAuthHeaders } from "@/lib/auth-fetch";
+import type { CollectionSeriesContext } from "@/lib/collection-series";
 import type { CreatorPersona } from "@/lib/persona";
 import type { CalendarPost } from "@/lib/year-calendar";
 
@@ -62,6 +63,8 @@ async function fetchNoteBodyOnce(
   extraNote: string,
   previousBody?: string,
   insights?: NoteInsightFact[],
+  preserveUserEdit = false,
+  series?: CollectionSeriesContext | null,
 ): Promise<string> {
   const res = await fetch("/api/note-generate", {
     method: "POST",
@@ -84,6 +87,8 @@ async function fetchNoteBodyOnce(
       },
       extraNote,
       previousBody: previousBody?.trim() || undefined,
+      preserveUserEdit,
+      series: series?.earlier.length ? series : undefined,
     }),
   });
 
@@ -107,10 +112,13 @@ export async function generateNoteBodyWithRetry(
   bodySeed = 0,
   previousBody?: string,
   insights?: NoteInsightFact[],
+  preserveUserEdit = false,
+  series?: CollectionSeriesContext | null,
 ): Promise<NoteBodyResult> {
   let lastError = "";
 
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  const attempts = preserveUserEdit ? 1 : MAX_ATTEMPTS;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const body = await fetchNoteBodyOnce(
         post,
@@ -119,14 +127,27 @@ export async function generateNoteBodyWithRetry(
         extraNote,
         previousBody,
         insights,
+        preserveUserEdit,
+        series,
       );
       return { body, source: "ai", attempts: attempt };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      if (attempt < MAX_ATTEMPTS) {
+      if (attempt < attempts) {
         await sleep(RETRY_DELAY_MS * attempt);
       }
     }
+  }
+
+  if (preserveUserEdit && previousBody?.trim()) {
+    const base = previousBody.trim();
+    const fact = extraNote.trim();
+    return {
+      body: fact && !base.includes(fact) ? `${base}\n\n${fact}` : base,
+      source: "local",
+      attempts,
+      error: "已把补充接在文末，你改过的正文没有重写",
+    };
   }
 
   return {
@@ -147,6 +168,8 @@ export async function generateNoteBodyForPost(
   keepTitles?: string[],
   previousBody?: string,
   insights?: NoteInsightFact[],
+  preserveUserEdit = false,
+  series?: CollectionSeriesContext | null,
 ): Promise<{ note: GeneratedNote; result: NoteBodyResult }> {
   const base = generateNoteFromPost(
     post,
@@ -163,6 +186,8 @@ export async function generateNoteBodyForPost(
     bodySeed,
     previousBody,
     insights,
+    preserveUserEdit,
+    series,
   );
   return {
     note: {

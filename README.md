@@ -46,6 +46,7 @@ npm run dev -- --port 43123 --hostname 127.0.0.1
 2. **Netlify 免费托管**
    - 导入本仓库 → 填同上环境变量 → Deploy
    - 得到公网链接；未登录可浏览，点「生成」需注册
+   - 登录与云端同步经站点 `/api/sb` 中转到 Supabase，国内浏览器一般不必直连 `*.supabase.co`。改完代码后需重新 Deploy。本地 `next dev` 若本机也连不上 Supabase，仍需代理。
 
 3. **文生 vs 生图 Key**
    - 文案 / 周选题：在 Netlify / `.env.local` 配置站点共用的 `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`（模型为 GLM-4.7-Flash，失败回退 Qwen3-30B）

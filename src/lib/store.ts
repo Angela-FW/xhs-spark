@@ -13,6 +13,7 @@ import {
   mondayOnOrAfter,
   todayLocal,
   uniqueCalendarPostId,
+  weekNumberForDate,
   weekStartForWeek,
 } from "./year-calendar";
 import {
@@ -99,6 +100,18 @@ export type ChatMessage = {
   pendingId?: string;
 };
 
+/** A named series of notes, matching Xiaohongshu 合集: one note, one collection. */
+export type NoteCollection = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const MAX_NOTE_COLLECTIONS = 30;
+export const MAX_COLLECTION_NAME_LENGTH = 12;
+const MAX_DELETED_COLLECTION_IDS = 200;
+
 /** One persona + its isolated notes / calendar / soft data. */
 export type PersonaWorkspace = {
   id: string;
@@ -110,6 +123,11 @@ export type PersonaWorkspace = {
   posts: CalendarPost[];
   weekMeta: { week: number; postsPerWeek: number }[];
   insights: InsightCard[];
+  /** Tombstones so cloud merge does not resurrect deleted inspirations. */
+  deletedInsightIds: string[];
+  collections: NoteCollection[];
+  /** Tombstones so cloud merge does not resurrect deleted collections. */
+  deletedCollectionIds: string[];
   selectedPostId: string | null;
   feedback: FeedbackEntry[];
   weights: PillarWeights;
@@ -130,6 +148,11 @@ export type AppState = {
   posts: CalendarPost[];
   weekMeta: { week: number; postsPerWeek: number }[];
   insights: InsightCard[];
+  /** Tombstones so cloud merge does not resurrect deleted inspirations. */
+  deletedInsightIds: string[];
+  collections: NoteCollection[];
+  /** Tombstones so cloud merge does not resurrect deleted collections. */
+  deletedCollectionIds: string[];
   feedback: FeedbackEntry[];
   weights: PillarWeights;
   pending: PendingCalibration | null;
@@ -138,12 +161,228 @@ export type AppState = {
   selectedPostId: string | null;
 };
 
+const MAX_DELETED_INSIGHT_IDS = 500;
+
+export function rememberDeletedCollectionId(
+  deletedCollectionIds: string[] | undefined,
+  collectionId: string,
+): string[] {
+  const next = [
+    collectionId,
+    ...(deletedCollectionIds ?? []).filter((id) => id !== collectionId),
+  ];
+  return next.slice(0, MAX_DELETED_COLLECTION_IDS);
+}
+
+export function normalizeDeletedCollectionIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const id = String(item ?? "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_DELETED_COLLECTION_IDS) break;
+  }
+  return out;
+}
+
+export function clipCollectionName(name: string): string {
+  return [...name.trim()].slice(0, MAX_COLLECTION_NAME_LENGTH).join("");
+}
+
+export function normalizeNoteCollections(
+  raw: unknown,
+  deleted: Set<string>,
+): NoteCollection[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NoteCollection[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = String(rec.id ?? "").trim();
+    const name = clipCollectionName(String(rec.name ?? ""));
+    if (!id || !name || deleted.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    const createdAt = String(rec.createdAt || new Date().toISOString());
+    out.push({
+      id,
+      name,
+      createdAt,
+      updatedAt: String(rec.updatedAt || createdAt),
+    });
+    if (out.length >= MAX_NOTE_COLLECTIONS) break;
+  }
+  return out.sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+}
+
+function sanitizePostCollection(
+  post: CalendarPost,
+  live: Set<string>,
+): CalendarPost {
+  if (!post.collectionId || live.has(post.collectionId)) return post;
+  return { ...post, collectionId: undefined };
+}
+
+function readWorkspaceCollections(raw: {
+  collections?: unknown;
+  deletedCollectionIds?: unknown;
+  posts: CalendarPost[];
+}): {
+  collections: NoteCollection[];
+  deletedCollectionIds: string[];
+  posts: CalendarPost[];
+} {
+  const deletedCollectionIds = normalizeDeletedCollectionIds(
+    raw.deletedCollectionIds,
+  );
+  const collections = normalizeNoteCollections(
+    raw.collections,
+    new Set(deletedCollectionIds),
+  );
+  const live = new Set(collections.map((c) => c.id));
+  return {
+    collections,
+    deletedCollectionIds,
+    posts: raw.posts.map((post) => sanitizePostCollection(post, live)),
+  };
+}
+
+function collectionNameError(
+  collections: NoteCollection[],
+  name: string,
+  ignoreId?: string,
+): string | null {
+  const trimmed = clipCollectionName(name);
+  if (!trimmed) return "请填写合集名称";
+  if ([...name.trim()].length > MAX_COLLECTION_NAME_LENGTH) {
+    return `合集名称最多 ${MAX_COLLECTION_NAME_LENGTH} 个字`;
+  }
+  if (collections.some((c) => c.id !== ignoreId && c.name === trimmed)) {
+    return "已有同名合集";
+  }
+  return null;
+}
+
+export function createNoteCollection(
+  state: AppState,
+  name: string,
+): { state: AppState; id?: string; error?: string } {
+  const collections = state.collections ?? [];
+  const error = collectionNameError(collections, name);
+  if (error) return { state, error };
+  if (collections.length >= MAX_NOTE_COLLECTIONS) {
+    return { state, error: `合集最多 ${MAX_NOTE_COLLECTIONS} 个，请先删除一个` };
+  }
+  const now = new Date().toISOString();
+  const id = `col-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    state: {
+      ...state,
+      collections: [
+        ...collections,
+        { id, name: clipCollectionName(name), createdAt: now, updatedAt: now },
+      ],
+    },
+    id,
+  };
+}
+
+export function renameNoteCollection(
+  state: AppState,
+  id: string,
+  name: string,
+): { state: AppState; error?: string } {
+  const collections = state.collections ?? [];
+  const current = collections.find((c) => c.id === id);
+  if (!current) return { state, error: "找不到这个合集" };
+  const error = collectionNameError(collections, name, id);
+  if (error) return { state, error };
+  const trimmed = clipCollectionName(name);
+  if (trimmed === current.name) return { state };
+  const now = new Date().toISOString();
+  return {
+    state: {
+      ...state,
+      collections: collections.map((c) =>
+        c.id === id ? { ...c, name: trimmed, updatedAt: now } : c,
+      ),
+    },
+  };
+}
+
+export function deleteNoteCollection(state: AppState, id: string): AppState {
+  if (!(state.collections ?? []).some((c) => c.id === id)) return state;
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    collections: state.collections.filter((c) => c.id !== id),
+    deletedCollectionIds: rememberDeletedCollectionId(
+      state.deletedCollectionIds,
+      id,
+    ),
+    posts: state.posts.map((post) =>
+      post.collectionId === id
+        ? { ...post, collectionId: undefined, collectionSetAt: now }
+        : post,
+    ),
+  };
+}
+
+/** Put a note in one collection, or pass null to take it out. */
+export function assignPostCollection(
+  state: AppState,
+  postId: string,
+  collectionId: string | null,
+): AppState {
+  const post = state.posts.find((p) => p.id === postId);
+  if (!post) return state;
+  if (
+    collectionId &&
+    !(state.collections ?? []).some((c) => c.id === collectionId)
+  ) {
+    return state;
+  }
+  if ((post.collectionId ?? null) === collectionId) return state;
+  return updatePost(state, postId, {
+    collectionId: collectionId || undefined,
+    collectionSetAt: new Date().toISOString(),
+  });
+}
+
+/** Remember a deleted insight id (capped) so sync will not bring it back. */
+export function rememberDeletedInsightId(
+  deletedInsightIds: string[] | undefined,
+  insightId: string,
+): string[] {
+  const next = [
+    insightId,
+    ...(deletedInsightIds ?? []).filter((id) => id !== insightId),
+  ];
+  return next.slice(0, MAX_DELETED_INSIGHT_IDS);
+}
+
 /** How many weeks to generate when starting / resetting a persona path. */
 export const INITIAL_PLAN_WEEKS = 4;
 
 const STORAGE_KEY = "restart-life-planner-v3";
 const BACKUP_KEY = "restart-life-planner-last-good-v1";
 const LEGACY_KEYS = ["restart-life-planner-v2", "restart-life-planner-v1"];
+
+/** Latest planner snapshot, including saves that have not re-rendered yet. */
+let livePlannerState: AppState | null = null;
+
+export function publishLivePlannerState(state: AppState) {
+  livePlannerState = state;
+}
+
+export function readLivePlannerState(): AppState | null {
+  return livePlannerState;
+}
 
 /** Safari / another tab wiped localStorage while this tab still had notes. */
 export const PLANNER_STORAGE_CLEARED_EVENT = "restart-planner-storage-cleared";
@@ -190,6 +429,9 @@ function emptyActiveMirror(persona: CreatorPersona = DEFAULT_PERSONA): Omit<
     posts: [],
     weekMeta: [],
     insights: [],
+    deletedInsightIds: [],
+    collections: [],
+    deletedCollectionIds: [],
     feedback: [],
     weights: { ...DEFAULT_WEIGHTS },
     pending: null,
@@ -214,6 +456,9 @@ function workspaceFromMirror(
     posts: state.posts,
     weekMeta: state.weekMeta,
     insights: state.insights,
+    deletedInsightIds: state.deletedInsightIds ?? [],
+    collections: state.collections ?? [],
+    deletedCollectionIds: state.deletedCollectionIds ?? [],
     selectedPostId: state.selectedPostId,
     feedback: state.feedback,
     weights: { ...state.weights },
@@ -227,13 +472,18 @@ function mirrorFromWorkspace(ws: PersonaWorkspace): Omit<
   AppState,
   "version" | "activeWorkspaceId" | "workspaces"
 > {
+  const deleted = new Set((ws.deletedInsightIds ?? []).map(String));
+  const packed = readWorkspaceCollections(ws);
   return {
     persona: ensurePersonaTopicSeeds(clonePersona(ws.persona)),
     calendarStart: ws.calendarStart,
     scheduleAsOf: ws.scheduleAsOf,
-    posts: ws.posts,
+    posts: packed.posts,
     weekMeta: ws.weekMeta,
-    insights: ws.insights,
+    insights: (ws.insights ?? []).filter((i) => !deleted.has(String(i.id))),
+    deletedInsightIds: ws.deletedInsightIds ?? [],
+    collections: packed.collections,
+    deletedCollectionIds: packed.deletedCollectionIds,
     feedback: ws.feedback,
     weights: { ...ws.weights },
     pending: ws.pending,
@@ -360,6 +610,9 @@ export function startFromPreset(state: AppState, presetId: PresetId): AppState {
       postsPerWeek: w.postsPerWeek,
     })),
     insights: [],
+    deletedInsightIds: [],
+    collections: [],
+    deletedCollectionIds: [],
     selectedPostId: cal.posts[0]?.id ?? null,
     feedback: [],
     weights: { ...DEFAULT_WEIGHTS },
@@ -408,6 +661,57 @@ export function deleteWorkspace(state: AppState, id: string): AppState {
 }
 
 /**
+ * Move published notes onto the week that contains their publishedAt,
+ * instead of freezing that date onto whatever week label they currently sit on.
+ */
+function relocatePublishedPostsByDate(state: AppState): AppState {
+  const published = state.posts.filter(
+    (p) => p.status === "published" && p.publishedAt,
+  );
+  if (!published.length) return state;
+
+  const earliest = published
+    .map((p) => p.publishedAt!)
+    .sort()[0];
+  const origin = mondayOfContainingWeek(earliest);
+  const targetById = new Map(
+    published.map((p) => [p.id, weekNumberForDate(origin, p.publishedAt!)]),
+  );
+  const needsMove = published.some((p) => p.week !== targetById.get(p.id));
+  if (!needsMove) {
+    return state.calendarStart === origin
+      ? state
+      : { ...state, calendarStart: origin };
+  }
+
+  const sourceWeeks = new Set(published.map((p) => p.week));
+  const targetWeeks = new Set(targetById.values());
+  let posts = state.posts.map((p) => {
+    const week = targetById.get(p.id);
+    if (week == null) return p;
+    return {
+      ...p,
+      week,
+      weekStart: weekStartForWeek(origin, week),
+      phase: p.phase,
+    };
+  });
+
+  for (const week of new Set([...sourceWeeks, ...targetWeeks])) {
+    posts = reindexWeek(posts, week);
+  }
+  posts.sort((a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek);
+
+  let next: AppState = { ...state, posts, calendarStart: origin };
+  for (const sourceWeek of sourceWeeks) {
+    if (!next.posts.some((p) => p.week === sourceWeek)) {
+      next = addPlaceholdersForWeek(next, sourceWeek);
+    }
+  }
+  return next;
+}
+
+/**
  * Unpublished weeks stay on Mondays and slide forward if never published.
  * Published weeks freeze on the Monday of the week they were actually posted.
  */
@@ -415,15 +719,24 @@ export function rollUnpublishedSchedule(
   state: AppState,
   today = todayLocal(),
 ): AppState {
-  const { posts, calendarStart } = assignWeekMondays(state.posts, today);
+  const relocated = relocatePublishedPostsByDate(state);
+  const { posts, calendarStart } = assignWeekMondays(relocated.posts, today);
   const unchanged =
-    state.scheduleAsOf === today &&
-    state.calendarStart === calendarStart &&
-    state.posts.length === posts.length &&
-    state.posts.every((post, i) => post.weekStart === posts[i].weekStart);
-  if (unchanged) return state;
+    relocated.scheduleAsOf === today &&
+    relocated.calendarStart === calendarStart &&
+    relocated.posts.length === posts.length &&
+    relocated.posts.every((post, i) => {
+      const next = posts[i];
+      return (
+        post.id === next.id &&
+        post.week === next.week &&
+        post.weekStart === next.weekStart &&
+        post.indexInWeek === next.indexInWeek
+      );
+    });
+  if (unchanged) return relocated === state ? state : relocated;
   return {
-    ...state,
+    ...relocated,
     posts,
     calendarStart,
     scheduleAsOf: today,
@@ -494,6 +807,8 @@ export function rebuildFullCalendarFromPersona(
           ? prev.pillar
           : post.pillar,
       draft: keepDraft ? prev.draft : post.draft,
+      collectionId: prev.collectionId,
+      collectionSetAt: prev.collectionSetAt,
     };
   });
 
@@ -748,6 +1063,9 @@ export function upsertSavedPersona(
       posts: [],
       weekMeta: [],
       insights: [],
+      deletedInsightIds: [],
+      collections: [],
+      deletedCollectionIds: [],
       selectedPostId: null,
       chat: [welcomeChat(ready)],
     },
@@ -783,24 +1101,45 @@ function migrateParsed(
   if (parsed.version === 4 && Array.isArray(parsed.workspaces)) {
     const workspaces = parsed.workspaces
       .slice(0, MAX_SAVED_PERSONAS)
-      .map((w) => ({
-        ...w,
-        id: String(w.id || newWorkspaceId()),
-        label: String(w.label || w.persona?.name || "未命名人设"),
-        persona: ensurePersonaTopicSeeds(normalizePersona(w.persona)),
-        posts: Array.isArray(w.posts) ? w.posts : [],
-        weekMeta: Array.isArray(w.weekMeta) ? w.weekMeta : [],
-        insights: Array.isArray(w.insights) ? w.insights : [],
-        feedback: Array.isArray(w.feedback) ? w.feedback : [],
-        weights: { ...DEFAULT_WEIGHTS, ...(w.weights ?? {}) },
-        pending: w.pending ?? null,
-        snapshots: Array.isArray(w.snapshots) ? w.snapshots : [],
-        chat: Array.isArray(w.chat) ? w.chat : [],
-        selectedPostId: w.selectedPostId ?? null,
-        calendarStart: w.calendarStart || defaultCalendarStart(),
-        scheduleAsOf: w.scheduleAsOf || todayLocal(),
-        updatedAt: w.updatedAt || new Date().toISOString(),
-      }));
+      .map((w) => {
+        const packed = readWorkspaceCollections({
+          collections: w.collections,
+          deletedCollectionIds: w.deletedCollectionIds,
+          posts: Array.isArray(w.posts) ? w.posts : [],
+        });
+        return {
+          ...w,
+          id: String(w.id || newWorkspaceId()),
+          label: String(w.label || w.persona?.name || "未命名人设"),
+          persona: ensurePersonaTopicSeeds(normalizePersona(w.persona)),
+          posts: packed.posts,
+          collections: packed.collections,
+          deletedCollectionIds: packed.deletedCollectionIds,
+          weekMeta: Array.isArray(w.weekMeta) ? w.weekMeta : [],
+          deletedInsightIds: Array.isArray(w.deletedInsightIds)
+            ? w.deletedInsightIds.map(String).slice(0, MAX_DELETED_INSIGHT_IDS)
+            : [],
+          insights: (() => {
+            const deleted = new Set(
+              Array.isArray(w.deletedInsightIds)
+                ? w.deletedInsightIds.map(String)
+                : [],
+            );
+            return (Array.isArray(w.insights) ? w.insights : []).filter(
+              (i) => !deleted.has(String(i.id)),
+            );
+          })(),
+          feedback: Array.isArray(w.feedback) ? w.feedback : [],
+          weights: { ...DEFAULT_WEIGHTS, ...(w.weights ?? {}) },
+          pending: w.pending ?? null,
+          snapshots: Array.isArray(w.snapshots) ? w.snapshots : [],
+          chat: Array.isArray(w.chat) ? w.chat : [],
+          selectedPostId: w.selectedPostId ?? null,
+          calendarStart: w.calendarStart || defaultCalendarStart(),
+          scheduleAsOf: w.scheduleAsOf || todayLocal(),
+          updatedAt: w.updatedAt || new Date().toISOString(),
+        };
+      });
     const activeId =
       parsed.activeWorkspaceId &&
       workspaces.some((w) => w.id === parsed.activeWorkspaceId)
@@ -840,6 +1179,11 @@ function migrateParsed(
       })),
       weekMeta: parsed.weekMeta?.length ? parsed.weekMeta : [],
       insights: parsed.insights ?? [],
+      deletedInsightIds: Array.isArray(parsed.deletedInsightIds)
+        ? parsed.deletedInsightIds.map(String).slice(0, MAX_DELETED_INSIGHT_IDS)
+        : [],
+      collections: [],
+      deletedCollectionIds: [],
       selectedPostId: parsed.selectedPostId ?? parsed.posts[0]?.id ?? null,
       feedback: parsed.feedback ?? [],
       weights: { ...DEFAULT_WEIGHTS, ...(parsed.weights ?? {}) },
@@ -871,6 +1215,9 @@ function migrateParsed(
             postsPerWeek: w.postsPerWeek,
           })),
           insights: [],
+          deletedInsightIds: [],
+          collections: [],
+          deletedCollectionIds: [],
           selectedPostId: cal.posts[0]?.id ?? null,
           feedback: [],
           weights: { ...DEFAULT_WEIGHTS },
@@ -929,6 +1276,11 @@ function migrateParsed(
       posts: parsed.posts,
       weekMeta: parsed.weekMeta ?? [],
       insights: parsed.insights ?? [],
+      deletedInsightIds: Array.isArray(parsed.deletedInsightIds)
+        ? parsed.deletedInsightIds.map(String).slice(0, MAX_DELETED_INSIGHT_IDS)
+        : [],
+      collections: [],
+      deletedCollectionIds: [],
       selectedPostId: parsed.selectedPostId ?? parsed.posts[0]?.id ?? null,
       feedback: parsed.feedback ?? [],
       weights: { ...DEFAULT_WEIGHTS, ...(parsed.weights ?? {}) },
@@ -1281,6 +1633,7 @@ export function savePostDraft(
     coverPrompt?: string;
     hasCover?: boolean;
     coverUpdatedAt?: string;
+    userEdited?: boolean;
   },
 ): AppState {
   const post = state.posts.find((p) => p.id === postId);
@@ -1316,6 +1669,10 @@ export function savePostDraft(
         draft.coverUpdatedAt !== undefined
           ? draft.coverUpdatedAt
           : post.draft?.coverUpdatedAt,
+      userEdited:
+        draft.userEdited !== undefined
+          ? draft.userEdited
+          : post.draft?.userEdited,
     },
   });
 }

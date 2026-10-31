@@ -33,6 +33,8 @@ export type PostDraft = {
   hasCover?: boolean;
   /** ISO time of the latest persisted cover; used to invalidate per-device cache. */
   coverUpdatedAt?: string;
+  /** True after the user hand-edits the body. Later 补充 merges in instead of rewriting. */
+  userEdited?: boolean;
 };
 
 export function postDraftHasUserInputs(draft?: PostDraft): boolean {
@@ -62,6 +64,10 @@ export type CalendarPost = {
   /** Real local YYYY-MM-DD when marked published; frozen thereafter. */
   publishedAt?: string;
   format: "story" | "tips" | "emotion";
+  /** One Xiaohongshu-style collection. Empty means the note is not in a collection. */
+  collectionId?: string;
+  /** When the user last chose or cleared `collectionId`; newer wins on sync. */
+  collectionSetAt?: string;
   draft?: PostDraft;
 };
 
@@ -130,7 +136,7 @@ function laterYmd(a: string, b: string): string {
 }
 
 /**
- * Published weeks freeze on mondayOnOrAfter(first publishedAt).
+ * Published weeks freeze on mondayOfContainingWeek(first publishedAt).
  * Weeks with no published notes pack onto consecutive Mondays,
  * never earlier than this week's Monday.
  */
@@ -160,7 +166,7 @@ export function assignWeekMondays(
       .map((post) => post.publishedAt)
       .filter((d): d is string => Boolean(d))
       .sort()[0];
-    starts.set(week, earliest ? mondayOnOrAfter(earliest) : thisMonday);
+    starts.set(week, earliest ? mondayOfContainingWeek(earliest) : thisMonday);
   }
 
   const lastLocked = locked[locked.length - 1];
@@ -197,7 +203,8 @@ export function publishedWeekOrigin(
 ): string {
   if (!publishedDates.length) return calendarStart;
   const earliest = publishedDates.reduce((a, b) => (a < b ? a : b));
-  return earliest < calendarStart ? mondayOnOrAfter(earliest) : calendarStart;
+  const publishedMonday = mondayOfContainingWeek(earliest);
+  return publishedMonday < calendarStart ? publishedMonday : calendarStart;
 }
 
 export function weekStartForWeek(week1Start: string, week: number): string {
