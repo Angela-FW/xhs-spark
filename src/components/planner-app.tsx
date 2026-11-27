@@ -15,7 +15,6 @@ import {
   saveCloudCoverKeys,
 } from "@/lib/cloud-cover-keys";
 import {
-  cloudErrorMessage,
   fetchCloudStateWithRetry,
   flushPlannerCloud,
   registerPlannerCloudFlush,
@@ -156,10 +155,8 @@ function PersonaSwitcher({
 
 function CloudSyncBridge({
   onGateReady,
-  onSyncHint,
 }: {
   onGateReady: (ready: boolean) => void;
-  onSyncHint: (hint: string | null) => void;
 }) {
   const { user, session, ready: authReady } = useAuth();
   const { state, ready, updatePlannerState } = useAppStore();
@@ -210,11 +207,9 @@ function CloudSyncBridge({
       lastPushedFp.current = fp;
       lastPushedAt.current = updatedAt;
       saved = true;
-      onSyncHint(null);
     } catch (err) {
       console.error("cloud save failed", err);
       pendingPush.current = next;
-      onSyncHint(cloudErrorMessage(err, "云端保存"));
     } finally {
       pushing.current = false;
     }
@@ -243,7 +238,6 @@ function CloudSyncBridge({
       pendingPush.current = null;
       pulledOk.current = false;
       setCloudReady(false);
-      onSyncHint(null);
       onGateReady(true);
       return;
     }
@@ -276,7 +270,6 @@ function CloudSyncBridge({
         const remoteFp = remoteState ? syncFingerprint(remoteState) : "";
         const remoteAt = remote?.updatedAt ?? "";
         pulledOk.current = true;
-        onSyncHint(null);
 
         let plan;
         try {
@@ -325,16 +318,10 @@ function CloudSyncBridge({
             await pushNowRef.current(upload);
           } catch (err) {
             console.error("cloud save after pull failed", err);
-            if (!opts?.quiet) {
-              onSyncHint(cloudErrorMessage(err, "云端保存"));
-            }
           }
         }
       } catch (err) {
         console.error("cloud pull failed", err);
-        if (!opts?.quiet) {
-          onSyncHint(cloudErrorMessage(err, "云端读取"));
-        }
       } finally {
         if (syncRun.current === runId) {
           pulling.current = false;
@@ -387,7 +374,7 @@ function CloudSyncBridge({
       document.removeEventListener("visibilitychange", onVis);
       window.clearInterval(poll);
     };
-  }, [ready, authReady, user?.id, updatePlannerState, onGateReady, onSyncHint]);
+  }, [ready, authReady, user?.id, updatePlannerState, onGateReady]);
 
   useEffect(() => {
     if (!ready || !user || !cloudReady || pulling.current) return;
@@ -458,7 +445,6 @@ function PlannerInner() {
   const { authEnabled, user, openAuth, signOut, ready: authReady } = useAuth();
   const [mounted, setMounted] = useState(false);
   const [cloudGateReady, setCloudGateReady] = useState(false);
-  const [syncHint, setSyncHint] = useState<string | null>(null);
   const [launching, setLaunching] = useState<{
     id: (typeof LAUNCH_PRESETS)[number]["id"];
     label: string;
@@ -527,7 +513,7 @@ function PlannerInner() {
   const heroSupport = launching
     ? `已选「${launching.label}」，正在为你排未来 4 周起号路线…`
     : needsOnboarding
-      ? "选一个意向人设吧，我来带你创作！"
+      ? "选一个意向人设吧，我来跟你一起创作！"
       : null;
 
   const showMainToolbar =
@@ -535,7 +521,7 @@ function PlannerInner() {
 
   return (
     <div className="relative">
-      <CloudSyncBridge onGateReady={setCloudGateReady} onSyncHint={setSyncHint} />
+      <CloudSyncBridge onGateReady={setCloudGateReady} />
       <CoverKeysSyncBridge />
       <header className="hero-panel relative z-40 px-[max(1.25rem,4vw)] pb-4 pt-6 sm:pb-5 sm:pt-8">
         <div className="pointer-events-none absolute inset-0 isolate overflow-hidden" aria-hidden>
@@ -550,11 +536,11 @@ function PlannerInner() {
           <div className="flex items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
               <img
-                src="/icon.svg"
+                src="/app-icon.png"
                 alt=""
                 width={40}
                 height={40}
-                className="mt-0.5 size-9 shrink-0 rounded-[10px] shadow-[0_10px_24px_-12px_rgba(194,41,54,0.7)] ring-1 ring-black/5 sm:size-10 sm:rounded-[12px]"
+                className="mt-0.5 size-9 shrink-0 rounded-[10px] shadow-[0_10px_24px_-12px_rgba(194,41,54,0.7)] sm:size-10 sm:rounded-[12px]"
               />
               <div className="min-w-0">
                 <p className="brand-mark relative inline-block text-[clamp(1.5rem,5vw,2.25rem)] tracking-wide">
@@ -571,40 +557,24 @@ function PlannerInner() {
             </div>
             {authEnabled ? (
               user ? (
-                <div className="shrink-0 text-right">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-10 rounded-xl px-4"
-                    onClick={() => void onSignOut()}
-                  >
-                    退出 {user.email?.split("@")[0]}
-                  </Button>
-                  {syncHint ? (
-                    <p className="mt-1 max-w-[11rem] text-[11px] leading-4 text-[var(--coral)]">
-                      {syncHint}
-                    </p>
-                  ) : (
-                    <p className="mt-1 text-[11px] leading-4 text-[var(--ink-soft)]">
-                      云端已连接
-                    </p>
-                  )}
-                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-10 shrink-0 rounded-xl px-4"
+                  onClick={() => void onSignOut()}
+                >
+                  退出 {user.email?.split("@")[0]}
+                </Button>
               ) : (
-                <div className="shrink-0 text-right">
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-10 rounded-[8px] bg-[var(--coral)] px-4 text-white hover:bg-[var(--coral-deep)]"
-                    onClick={() => openAuth("login")}
-                  >
-                    登录
-                  </Button>
-                  <p className="mt-1 max-w-[10.5rem] text-[11px] leading-4 text-[var(--ink-soft)]">
-                    同一账号才能跨浏览器同步
-                  </p>
-                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-10 shrink-0 rounded-[8px] bg-[var(--coral)] px-4 text-white hover:bg-[var(--coral-deep)]"
+                  onClick={() => openAuth("login")}
+                >
+                  登录
+                </Button>
               )
             ) : null}
           </div>

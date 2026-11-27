@@ -633,11 +633,11 @@ export function activateWorkspace(state: AppState, id: string): AppState {
   const flushed = syncActiveWorkspace(state);
   const ws = flushed.workspaces.find((w) => w.id === id);
   if (!ws) return flushed;
-  return {
+  return rollUnpublishedSchedule({
     ...flushed,
     activeWorkspaceId: id,
     ...mirrorFromWorkspace(ws),
-  };
+  });
 }
 
 export function deleteWorkspace(state: AppState, id: string): AppState {
@@ -652,12 +652,12 @@ export function deleteWorkspace(state: AppState, id: string): AppState {
       ...createInitialState(),
     };
   }
-  return {
+  return rollUnpublishedSchedule({
     ...flushed,
     workspaces,
     activeWorkspaceId: next.id,
     ...mirrorFromWorkspace(next),
-  };
+  });
 }
 
 /**
@@ -712,20 +712,103 @@ function relocatePublishedPostsByDate(state: AppState): AppState {
 }
 
 /**
- * Unpublished weeks stay on Mondays and slide forward if never published.
- * Published weeks freeze on the Monday of the week they were actually posted.
+ * Unpublished notes always come after every published note.
+ * Cohorts that still share a week with a published note, or sit on an earlier
+ * week, move to the weeks after the last published one. assignWeekMondays
+ * then gives those weeks a later Monday.
+ */
+function placeUnpublishedAfterPublished(state: AppState): AppState {
+  const published = state.posts.filter((post) => post.status === "published");
+  const unpublished = state.posts
+    .filter((post) => post.status !== "published")
+    .sort((a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek);
+  if (!published.length || !unpublished.length) return state;
+
+  const publishedWeeks = new Set(published.map((post) => post.week));
+  const maxPublishedWeek = published.reduce(
+    (max, post) => Math.max(max, post.week),
+    0,
+  );
+  if (unpublished.every((post) => post.week > maxPublishedWeek)) return state;
+
+  const cohorts: CalendarPost[][] = [];
+  for (const post of unpublished) {
+    const last = cohorts[cohorts.length - 1];
+    if (!last || last[0].week !== post.week) cohorts.push([post]);
+    else last.push(post);
+  }
+
+  const newWeekByOld = new Map<number, number>();
+  cohorts.forEach((group, index) => {
+    newWeekByOld.set(group[0].week, maxPublishedWeek + 1 + index);
+  });
+
+  const moved = unpublished.map((post) => {
+    const week = newWeekByOld.get(post.week)!;
+    const cohort = cohorts[cohorts.findIndex((group) => group[0].week === post.week)];
+    const indexInWeek = cohort.findIndex((item) => item.id === post.id);
+    if (post.week === week && post.indexInWeek === indexInWeek) return post;
+    return {
+      ...post,
+      week,
+      indexInWeek,
+      phase: phaseForWeek(week, state.persona),
+    };
+  });
+
+  let posts = [...published, ...moved];
+  const touched = new Set<number>([
+    ...unpublished.map((post) => post.week),
+    ...moved.map((post) => post.week),
+  ]);
+  for (const week of touched) {
+    posts = reindexWeek(posts, week);
+  }
+  posts.sort((a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek);
+
+  const oldQuota = new Map(
+    state.weekMeta.map((row) => [row.week, row.postsPerWeek]),
+  );
+  const weeks = [...new Set(posts.map((post) => post.week))].sort((a, b) => a - b);
+  const weekMeta = weeks.map((week) => {
+    const count = posts.filter((post) => post.week === week).length;
+    const source = [...newWeekByOld.entries()].find(([, next]) => next === week)?.[0];
+    if (publishedWeeks.has(week)) {
+      return {
+        week,
+        postsPerWeek: Math.max(oldQuota.get(week) ?? count, count),
+      };
+    }
+    const carried = source != null ? oldQuota.get(source) : oldQuota.get(week);
+    const sourceWasMixed = source != null && publishedWeeks.has(source);
+    return {
+      week,
+      postsPerWeek: sourceWasMixed
+        ? count
+        : Math.max(carried ?? count, count),
+    };
+  });
+
+  return { ...state, posts, weekMeta };
+}
+
+/**
+ * Published notes stay on the week they were posted.
+ * Unpublished notes always come after them, on a later Monday.
+ * A week that passes without publishing slides forward.
  */
 export function rollUnpublishedSchedule(
   state: AppState,
   today = todayLocal(),
 ): AppState {
   const relocated = relocatePublishedPostsByDate(state);
-  const { posts, calendarStart } = assignWeekMondays(relocated.posts, today);
+  const slid = placeUnpublishedAfterPublished(relocated);
+  const { posts, calendarStart } = assignWeekMondays(slid.posts, today);
   const unchanged =
-    relocated.scheduleAsOf === today &&
-    relocated.calendarStart === calendarStart &&
-    relocated.posts.length === posts.length &&
-    relocated.posts.every((post, i) => {
+    slid.scheduleAsOf === today &&
+    slid.calendarStart === calendarStart &&
+    slid.posts.length === posts.length &&
+    slid.posts.every((post, i) => {
       const next = posts[i];
       return (
         post.id === next.id &&
@@ -734,9 +817,9 @@ export function rollUnpublishedSchedule(
         post.indexInWeek === next.indexInWeek
       );
     });
-  if (unchanged) return relocated === state ? state : relocated;
+  if (unchanged) return slid === state ? state : slid;
   return {
-    ...relocated,
+    ...slid,
     posts,
     calendarStart,
     scheduleAsOf: today,
@@ -860,7 +943,7 @@ export function rebuildCalendarFromPersona(
       calendarStart || state.calendarStart || defaultCalendarStart(),
     );
     const cal = buildYearCalendar(start, p, INITIAL_PLAN_WEEKS);
-    return {
+    return rollUnpublishedSchedule({
       ...state,
       version: 4,
       persona: p,
@@ -874,7 +957,7 @@ export function rebuildCalendarFromPersona(
       pending: null,
       selectedPostId: cal.posts[0]?.id ?? null,
       chat: state.chat.length ? state.chat : [welcomeChat(p)],
-    };
+    });
   }
 
   const usedTitles = new Set(locked.map((post) => post.titleHint));
@@ -925,7 +1008,7 @@ export function rebuildCalendarFromPersona(
     postsPerWeek: built.week.postsPerWeek,
   });
 
-  return {
+  return rollUnpublishedSchedule({
     ...state,
     version: 4,
     persona: p,
@@ -942,7 +1025,7 @@ export function rebuildCalendarFromPersona(
       built.posts[0]?.id ??
       posts[0]?.id ??
       null,
-  };
+  });
 }
 
 /** Append one more future week of planned posts after the current frontier. */
@@ -1567,15 +1650,15 @@ export function deleteCalendarPost(state: AppState, postId: string): AppState {
   const weekEmpty = !next.posts.some((p) => p.week === emptiedWeek);
 
   if (hadPublished && deletingPublished && !publishedLeft) {
-    return resetUnpublishedToWeekOne(next);
+    return rollUnpublishedSchedule(resetUnpublishedToWeekOne(next));
   }
   if (weekEmpty) {
     if (deletingPublished && publishedLeft) {
-      return compactWeeksAfterHole(next, emptiedWeek);
+      return rollUnpublishedSchedule(compactWeeksAfterHole(next, emptiedWeek));
     }
     next = addPlaceholdersForWeek(next, emptiedWeek, [target.titleHint]);
   }
-  return next;
+  return rollUnpublishedSchedule(next);
 }
 
 function compactWeeksAfterHole(state: AppState, emptiedWeek: number): AppState {

@@ -11,6 +11,20 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 
+function insightSubmittedAt(createdAt: string | undefined, id: string): string {
+  const direct = createdAt ? new Date(createdAt) : null;
+  const fromId = /^ins-(\d{10,})-/.exec(id);
+  const date =
+    direct && !Number.isNaN(direct.getTime())
+      ? direct
+      : fromId
+        ? new Date(Number(fromId[1]))
+        : null;
+  if (!date || Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export function InsightInbox() {
   const { state, addInsights, deleteInsight, assignInsight } = useAppStore();
   const [raw, setRaw] = useState("");
@@ -89,10 +103,14 @@ export function InsightInbox() {
         <ul className="space-y-4">
           {insights.map((insight) => {
             const recs = recommendPostsForInsight(insight, state.posts);
+            const submittedAt = insightSubmittedAt(insight.createdAt, insight.id);
             return (
               <li key={insight.id} className="studio-shell rounded-2xl p-4 sm:p-5">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--coral)]">
                   <span>{pillarLabel(insight.pillar)}</span>
+                  {submittedAt ? (
+                    <span className="text-[var(--ink-soft)]">提交于 {submittedAt}</span>
+                  ) : null}
                   {insight.desensitizeNote ? (
                     <span className="text-amber-700">{insight.desensitizeNote}</span>
                   ) : null}

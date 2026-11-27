@@ -6,8 +6,23 @@ import { useAuth } from "@/components/auth-provider";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SwipeDeleteRow } from "@/components/swipe-delete-row";
 import { pillarLabel } from "@/lib/persona";
-import { mondayOfContainingWeek, weekStartForWeek } from "@/lib/year-calendar";
+import {
+  mondayOfContainingWeek,
+  weekStartForWeek,
+  type CalendarPost,
+} from "@/lib/year-calendar";
 import { Button } from "@/components/ui/button";
+
+function compareCalendarPosts(a: CalendarPost, b: CalendarPost): number {
+  const aPublished = a.status === "published";
+  const bPublished = b.status === "published";
+  if (aPublished !== bPublished) return aPublished ? -1 : 1;
+  if (aPublished) {
+    const byDate = (a.publishedAt || "").localeCompare(b.publishedAt || "");
+    if (byDate) return byDate;
+  }
+  return a.indexInWeek - b.indexInWeek;
+}
 
 export function CalendarBoard({
   onOpenGenerate,
@@ -22,40 +37,61 @@ export function CalendarBoard({
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const weeks = useMemo(() => {
-    const map = new Map<number, typeof state.posts>();
-    for (const p of state.posts) {
-      const list = map.get(p.week) ?? [];
-      list.push(p);
-      map.set(p.week, list);
-    }
-    return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+    const grouped = (published: boolean) => {
+      const map = new Map<number, CalendarPost[]>();
+      for (const post of state.posts) {
+        if ((post.status === "published") !== published) continue;
+        const list = map.get(post.week) ?? [];
+        list.push(post);
+        map.set(post.week, list);
+      }
+      const stamp = (posts: CalendarPost[]) => {
+        const values = posts
+          .map((post) => (published ? post.publishedAt : post.weekStart) || "")
+          .filter(Boolean)
+          .sort();
+        return values[0] ?? "";
+      };
+      return Array.from(map.entries())
+        .sort((a, b) => {
+          const byDate = stamp(a[1]).localeCompare(stamp(b[1]));
+          if (byDate) return byDate;
+          return a[0] - b[0];
+        })
+        .map(([week, posts]) => ({
+          key: `${published ? "published" : "open"}-${week}`,
+          week,
+          published,
+          posts,
+        }));
+    };
+    // Every published note, then every unpublished note.
+    return [...grouped(true), ...grouped(false)];
   }, [state.posts]);
-
-  const absoluteMaxWeek = useMemo(
-    () => state.posts.reduce((max, post) => Math.max(max, post.week), 0),
-    [state.posts],
-  );
-  const frontierVisible = weeks.some(([week]) => week === absoluteMaxWeek);
 
   return (
     <div className="space-y-4">
       <div className="space-y-5">
-        {weeks.map(([week, posts]) => {
-          const publishedMonday = posts
-            .map((p) =>
-              p.status === "published" ? p.publishedAt : undefined,
-            )
-            .filter((d): d is string => Boolean(d))
-            .sort()[0];
+        {weeks.map((group, index) => {
+          const { key, week, published, posts } = group;
+          const publishedMonday = published
+            ? posts
+                .map((p) => p.publishedAt)
+                .filter((d): d is string => Boolean(d))
+                .sort()[0]
+            : undefined;
           const weekDate = publishedMonday
             ? mondayOfContainingWeek(publishedMonday)
-            : posts[0]?.weekStart ??
+            : posts
+                .map((p) => p.weekStart)
+                .filter(Boolean)
+                .sort()[0] ??
               weekStartForWeek(state.calendarStart, week);
-          const isFrontier = week === absoluteMaxWeek;
+          const isFrontier = index === weeks.length - 1;
           return (
             <section
-              key={`${week}-${weekDate}-${state.persona.presetId}`}
-              id={`week-${week}`}
+              key={`${key}-${weekDate}-${state.persona.presetId}`}
+              id={`week-${key}`}
               className="studio-shell rounded-2xl p-4 sm:p-5"
             >
               <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -67,7 +103,7 @@ export function CalendarBoard({
               <ul className="grid gap-2 md:grid-cols-2">
                 {posts
                   .slice()
-                  .sort((a, b) => a.indexInWeek - b.indexInWeek)
+                  .sort(compareCalendarPosts)
                   .map((post) => {
                     const selected = state.selectedPostId === post.id;
                     const statusLabel =
@@ -185,11 +221,9 @@ export function CalendarBoard({
             </section>
           );
         })}
-        {!frontierVisible ? (
+        {weeks.length === 0 ? (
           <div className="flex flex-col items-center gap-3">
-            {weeks.length === 0 ? (
-              <p className="text-sm text-[var(--ink-soft)]">还没有周计划</p>
-            ) : null}
+            <p className="text-sm text-[var(--ink-soft)]">还没有周计划</p>
             <Button
               type="button"
               variant="outline"

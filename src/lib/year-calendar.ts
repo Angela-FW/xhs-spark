@@ -137,8 +137,8 @@ function laterYmd(a: string, b: string): string {
 
 /**
  * Published weeks freeze on mondayOfContainingWeek(first publishedAt).
- * Weeks with no published notes pack onto consecutive Mondays,
- * never earlier than this week's Monday.
+ * Weeks with no published notes pack onto consecutive Mondays after every
+ * published week, and never earlier than this week's Monday.
  */
 export function assignWeekMondays(
   posts: CalendarPost[],
@@ -169,10 +169,13 @@ export function assignWeekMondays(
     starts.set(week, earliest ? mondayOfContainingWeek(earliest) : thisMonday);
   }
 
-  const lastLocked = locked[locked.length - 1];
-  const lastLockedMonday =
-    lastLocked != null ? starts.get(lastLocked)! : addDays(thisMonday, -7);
-  const firstOpenMonday = laterYmd(addDays(lastLockedMonday, 7), thisMonday);
+  const latestLockedMonday = locked.reduce<string | null>((latest, week) => {
+    const start = starts.get(week)!;
+    return latest == null || start > latest ? start : latest;
+  }, null);
+  const firstOpenMonday = latestLockedMonday
+    ? laterYmd(addDays(latestLockedMonday, 7), thisMonday)
+    : thisMonday;
   open.forEach((week, index) => {
     starts.set(week, addDays(firstOpenMonday, index * 7));
   });

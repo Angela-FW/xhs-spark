@@ -51,6 +51,27 @@ import { Input } from "@/components/ui/input";
 import { CollectionPicker } from "@/components/collection-picker";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 
+const TITLE_MAX_CHARS = 20;
+
+function titleChars(value: string): string[] {
+  return Array.from(value);
+}
+
+function limitTitleInput(
+  previous: string,
+  incoming: string,
+  composing: boolean,
+): string {
+  if (composing) return incoming;
+  const incomingChars = titleChars(incoming);
+  if (incomingChars.length <= TITLE_MAX_CHARS) return incoming;
+  const previousLen = titleChars(previous).length;
+  if (previousLen > TITLE_MAX_CHARS && incomingChars.length < previousLen) {
+    return incoming;
+  }
+  return incomingChars.slice(0, TITLE_MAX_CHARS).join("");
+}
+
 function keepEditableInView(el: HTMLElement) {
   const align = () => {
     const vv = window.visualViewport;
@@ -131,6 +152,7 @@ export function GeneratePanel({
   const noteRef = useRef(note);
   const postRef = useRef(post);
   const titleIndexRef = useRef(titleIndex);
+  const titleComposingRef = useRef(false);
   const saveDraftRef = useRef(saveDraft);
   const insightsRef = useRef(state.insights);
   const personaRef = useRef(state.persona);
@@ -570,13 +592,23 @@ export function GeneratePanel({
   const selectedTitle =
     note?.titles[titleIndex] ?? note?.titles[0] ?? post?.titleHint ?? "";
 
-  function updateTitle(index: number, value: string) {
-    editorDirtyRef.current = true;
+  function updateTitle(index: number, value: string, composing = false) {
+    let changed = false;
     setNote((prev) => {
       if (!prev) return prev;
-      const titles = prev.titles.map((t, i) => (i === index ? value : t));
-      return { ...prev, titles };
+      const current = prev.titles[index] ?? "";
+      const next = limitTitleInput(current, value, composing);
+      if (!composing && next === current) return prev;
+      changed = true;
+      const updated = {
+        ...prev,
+        titles: prev.titles.map((t, i) => (i === index ? next : t)),
+      };
+      noteRef.current = updated;
+      return updated;
     });
+    if (!changed) return;
+    editorDirtyRef.current = true;
     schedulePersistDraft();
   }
 
@@ -927,7 +959,7 @@ export function GeneratePanel({
             </div>
           </div>
           <p className="mt-0.5 text-xs text-[var(--ink-soft)]">
-            点左侧圆点选用标题（会按该标题重写正文）；点文字只改字，不会换选中。
+            点左侧圆点选用标题（会按该标题重写正文）；点文字只改字，不会换选中。最多 20 个字。
           </p>
         </div>
         <ul className="space-y-2">
@@ -956,10 +988,29 @@ export function GeneratePanel({
                 </button>
                 <Input
                   value={t}
-                  onChange={(e) => updateTitle(i, e.target.value)}
+                  aria-label={`标题 ${i + 1}`}
+                  onCompositionStart={() => {
+                    titleComposingRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    titleComposingRef.current = false;
+                    updateTitle(i, e.currentTarget.value);
+                  }}
+                  onChange={(e) =>
+                    updateTitle(i, e.target.value, titleComposingRef.current)
+                  }
                   onBlur={() => persistDraft()}
-                  className="h-10 border-0 bg-transparent shadow-none touch-manipulation focus-visible:ring-0"
+                  className="h-10 min-w-0 flex-1 border-0 bg-transparent shadow-none touch-manipulation focus-visible:ring-0"
                 />
+                <span
+                  className={`w-11 shrink-0 text-right text-xs tabular-nums ${
+                    titleChars(t).length > TITLE_MAX_CHARS
+                      ? "text-[var(--coral)]"
+                      : "text-[var(--ink-soft)]"
+                  }`}
+                >
+                  {titleChars(t).length}/{TITLE_MAX_CHARS}
+                </span>
               </div>
             </li>
           ))}

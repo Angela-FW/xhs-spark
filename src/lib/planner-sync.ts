@@ -8,6 +8,7 @@ import {
   MAX_NOTE_COLLECTIONS,
   ensureInitialNotes,
   plannerSubstanceScore,
+  rollUnpublishedSchedule,
   savePostDraft,
   syncActiveWorkspace,
 } from "@/lib/store";
@@ -523,7 +524,7 @@ export function mergePlannerStates(local: AppState, remote: AppState): AppState 
     chat: nextActive?.chat ?? [],
     selectedPostId: keepSelected,
   };
-  return ensureInitialNotes(next);
+  return rollUnpublishedSchedule(ensureInitialNotes(next));
 }
 
 /**

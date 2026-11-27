@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getSupabaseBrowser } from "@/lib/supabase-browser";
 import { CoverKeysForm } from "@/components/cover-keys-form";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,68 @@ type Props = {
   onSuccess: () => void;
 };
 
+/** Stop the page underneath from scrolling while the keyboard tries to reveal the focused field. */
+function lockPageScroll() {
+  const body = document.body;
+  const scrollY = window.scrollY;
+  const prev = {
+    position: body.style.position,
+    top: body.style.top,
+    left: body.style.left,
+    right: body.style.right,
+    width: body.style.width,
+    overflow: body.style.overflow,
+  };
+  body.style.position = "fixed";
+  body.style.top = `-${scrollY}px`;
+  body.style.left = "0";
+  body.style.right = "0";
+  body.style.width = "100%";
+  body.style.overflow = "hidden";
+  return () => {
+    body.style.position = prev.position;
+    body.style.top = prev.top;
+    body.style.left = prev.left;
+    body.style.right = prev.right;
+    body.style.width = prev.width;
+    body.style.overflow = prev.overflow;
+    window.scrollTo(0, scrollY);
+  };
+}
+
+/** Pin the backdrop to the visible viewport (above the software keyboard). */
+function placeAboveKeyboard(overlay: HTMLElement) {
+  const vv = window.visualViewport;
+  if (!vv) {
+    overlay.style.transform = "";
+    overlay.style.height = "100dvh";
+    return;
+  }
+  overlay.style.transform =
+    vv.offsetTop > 0 ? `translateY(${vv.offsetTop}px)` : "";
+  overlay.style.height = `${vv.height}px`;
+}
+
+function scrollFieldIntoSheet(field: HTMLElement, sheet: HTMLElement) {
+  const margin = 12;
+  const sheetRect = sheet.getBoundingClientRect();
+  const fieldRect = field.getBoundingClientRect();
+  const submit = sheet.querySelector<HTMLElement>("button[type='submit']");
+  const submitRect = submit?.getBoundingClientRect();
+  const clusterTop = fieldRect.top;
+  const clusterBottom = submitRect
+    ? Math.max(fieldRect.bottom, submitRect.bottom)
+    : fieldRect.bottom;
+  const visible = sheetRect.height - margin * 2;
+  const top = clusterBottom - clusterTop <= visible ? clusterTop : fieldRect.top;
+  const bottom =
+    clusterBottom - clusterTop <= visible ? clusterBottom : fieldRect.bottom;
+  const below = bottom - (sheetRect.bottom - margin);
+  const above = sheetRect.top + margin - top;
+  if (below > 1) sheet.scrollTop += below;
+  else if (above > 1) sheet.scrollTop -= above;
+}
+
 export function AuthModal({
   open,
   mode,
@@ -28,6 +90,65 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [showKeys, setShowKeys] = useState(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const overlay = overlayRef.current;
+    const vv = window.visualViewport;
+    let frame = 0;
+    const timers = new Set<number>();
+    const unlock = lockPageScroll();
+    const update = () => {
+      if (overlay) placeAboveKeyboard(overlay);
+    };
+    const onChange = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    };
+    const remeasureSoon = () => {
+      onChange();
+      for (const delay of [50, 150, 320]) {
+        const id = window.setTimeout(onChange, delay);
+        timers.add(id);
+      }
+    };
+    update();
+    vv?.addEventListener("resize", onChange);
+    vv?.addEventListener("scroll", onChange);
+    window.addEventListener("resize", onChange);
+    window.addEventListener("orientationchange", onChange);
+    overlay?.addEventListener("focusin", remeasureSoon);
+    overlay?.addEventListener("focusout", remeasureSoon);
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const id of timers) window.clearTimeout(id);
+      vv?.removeEventListener("resize", onChange);
+      vv?.removeEventListener("scroll", onChange);
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("orientationchange", onChange);
+      overlay?.removeEventListener("focusin", remeasureSoon);
+      overlay?.removeEventListener("focusout", remeasureSoon);
+      if (overlay) {
+        overlay.style.transform = "";
+        overlay.style.height = "";
+      }
+      unlock();
+    };
+  }, [open]);
+
+  function revealFocusedField(field: HTMLElement) {
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    const run = () => {
+      if (!sheet.isConnected) return;
+      scrollFieldIntoSheet(field, sheet);
+    };
+    run();
+    window.setTimeout(run, 80);
+    window.setTimeout(run, 320);
+  }
 
   if (!open) return null;
 
@@ -82,7 +203,8 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/35 p-4 sm:items-center"
+      ref={overlayRef}
+      className="fixed inset-x-0 top-0 z-50 flex h-dvh items-end justify-center overflow-hidden bg-black/35 p-4 sm:items-center"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-title"
@@ -90,7 +212,10 @@ export function AuthModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-[var(--paper)] p-5 shadow-xl">
+      <div
+        ref={sheetRef}
+        className="max-h-full min-h-0 w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl bg-[var(--paper)] p-5 shadow-xl"
+      >
         <div className="flex items-start justify-between gap-3">
           <div>
             <p id="auth-title" className="font-display text-lg text-[var(--ink)]">
@@ -138,7 +263,19 @@ export function AuthModal({
           </button>
         </div>
 
-        <form className="mt-4 space-y-3" onSubmit={submit}>
+        <form
+          className="mt-4 space-y-3"
+          onSubmit={submit}
+          onFocus={(e) => {
+            const target = e.target;
+            if (
+              target instanceof HTMLInputElement ||
+              target instanceof HTMLTextAreaElement
+            ) {
+              revealFocusedField(target);
+            }
+          }}
+        >
           <div className="space-y-1.5">
             <Label htmlFor="auth-email">邮箱</Label>
             <Input
