@@ -56,6 +56,7 @@ import { applyPending, proposeFromFeedback, undoLastSnapshot } from "@/lib/calib
 import type { CreatorPersona } from "@/lib/persona";
 import { MAX_SAVED_PERSONAS, MAX_CUSTOM_PERSONAS, customPersonaCount, phaseForWeek, phaseLabel, type PresetId } from "@/lib/persona";
 import { generateWeekTopicsWithAi } from "@/lib/week-ai";
+import { openDirectionInsights } from "@/lib/insights";
 import type { CalendarPost } from "@/lib/year-calendar";
 
 type StoreApi = {
@@ -582,6 +583,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       persona: next.persona,
       posts: added,
       earlier,
+      insights: openDirectionInsights(next.insights, next.posts),
       phaseLabel: phase?.label || phaseLabel(phaseId, next.persona),
       phaseFocus: phase?.focus || "",
     })

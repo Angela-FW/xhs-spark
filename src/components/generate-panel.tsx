@@ -13,6 +13,7 @@ import { CoverKeysModal } from "@/components/cover-keys-modal";
 import {
   generateNoteFromPost,
   generateTitleCandidates,
+  readableTitleOptions,
   formatFullNote,
   type GeneratedNote,
 } from "@/lib/note-gen";
@@ -47,6 +48,7 @@ import {
 } from "@/lib/persona";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { phraseWithin } from "@/lib/phrase";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { CollectionPicker } from "@/components/collection-picker";
@@ -69,6 +71,10 @@ function limitTitleInput(
   const previousLen = titleChars(previous).length;
   if (previousLen > TITLE_MAX_CHARS && incomingChars.length < previousLen) {
     return incoming;
+  }
+  if (incomingChars.length > previousLen + 1) {
+    const fitted = phraseWithin(incoming, TITLE_MAX_CHARS);
+    if (fitted) return fitted;
   }
   return incomingChars.slice(0, TITLE_MAX_CHARS).join("");
 }
@@ -119,7 +125,7 @@ export function GeneratePanel({
   onClose?: () => void;
   onOpenPost?: (postId: string) => void;
 }) {
-  const { state, saveDraft, publishDraft, updatePersona, deletePost } = useAppStore();
+  const { state, saveDraft, publishDraft, updatePersona } = useAppStore();
   const { requireAuth, user } = useAuth();
   const lookupId = postId ?? state.selectedPostId;
   const post =
@@ -144,7 +150,6 @@ export function GeneratePanel({
   const [localEnvReady, setLocalEnvReady] = useState(false);
   const [pendingCoverSeed, setPendingCoverSeed] = useState<number | null>(null);
   const [confirmPublish, setConfirmPublish] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const bodyReqId = useRef(0);
@@ -222,17 +227,34 @@ export function GeneratePanel({
     window.clearTimeout(persistTimerRef.current);
 
     if (currentPost?.draft?.body?.trim() && currentPost.draft) {
-      setNote({
-        titles: currentPost.draft.titles?.length
+      const picked = readableTitleOptions(
+        currentPost,
+        persona,
+        currentPost.draft.titles?.length
           ? currentPost.draft.titles
           : [currentPost.titleHint],
+        currentPost.draft.titleIndex ?? 0,
+      );
+      setNote({
+        titles: picked.titles,
         body: currentPost.draft.body,
         tags: currentPost.draft.tags ?? [],
         coverIdeas: [],
         coverPrompt: "",
       });
-      setTitleIndex(currentPost.draft.titleIndex ?? 0);
+      setTitleIndex(picked.titleIndex);
       setDraftExtra(currentPost.draft.extra ?? "");
+      if (picked.replaced && currentPost.status !== "published") {
+        saveDraft(currentPost.id, {
+          titles: picked.titles,
+          titleIndex: picked.titleIndex,
+          body: currentPost.draft.body,
+          tags: currentPost.draft.tags ?? [],
+          extra: currentPost.draft.extra,
+          coverPrompt: currentPost.draft.coverPrompt,
+          userEdited: currentPost.draft.userEdited,
+        });
+      }
       return;
     }
 
@@ -242,15 +264,19 @@ export function GeneratePanel({
         persona,
         currentPost.draft?.extra ?? "",
       );
+      const picked = readableTitleOptions(
+        currentPost,
+        persona,
+        currentPost.draft?.titles?.length ? currentPost.draft.titles : shell.titles,
+        currentPost.draft?.titleIndex ?? 0,
+      );
       setNote({
         ...shell,
-        titles: currentPost.draft?.titles?.length
-          ? currentPost.draft.titles
-          : shell.titles,
+        titles: picked.titles,
         body: currentPost.draft?.body ?? "",
         tags: currentPost.draft?.tags ?? shell.tags,
       });
-      setTitleIndex(currentPost.draft?.titleIndex ?? 0);
+      setTitleIndex(picked.titleIndex);
       setDraftExtra(currentPost.draft?.extra ?? "");
       return;
     }
@@ -267,16 +293,21 @@ export function GeneratePanel({
       persona,
       currentPost.draft?.extra ?? "",
     );
-    const keepTitles =
-      currentPost.draft?.titles?.length ? currentPost.draft.titles : shell.titles;
+    const picked = readableTitleOptions(
+      currentPost,
+      persona,
+      currentPost.draft?.titles?.length ? currentPost.draft.titles : shell.titles,
+      currentPost.draft?.titleIndex ?? 0,
+    );
+    const keepTitles = picked.titles;
     setNote({ ...shell, titles: keepTitles, body: "" });
-    setTitleIndex(currentPost.draft?.titleIndex ?? 0);
+    setTitleIndex(picked.titleIndex);
     setDraftExtra(currentPost.draft?.extra ?? "");
     setBodyBusy(true);
     setBodyHint("正在用模型生成正文…");
 
     const title =
-      keepTitles[currentPost.draft?.titleIndex ?? 0] ??
+      keepTitles[picked.titleIndex] ??
       keepTitles[0] ??
       currentPost.titleHint;
     const extra = currentPost.draft?.extra ?? "";
@@ -285,6 +316,7 @@ export function GeneratePanel({
       id: i.id,
       raw: i.raw,
       polished: i.polished,
+      assignedPostIds: i.assignedPostIds,
     }));
     const series = earlierNotesInCollection(
       targetPost,
@@ -636,6 +668,7 @@ export function GeneratePanel({
       id: i.id,
       raw: i.raw,
       polished: i.polished,
+      assignedPostIds: i.assignedPostIds,
     }));
     const series = earlierNotesInCollection(
       post,
@@ -877,15 +910,6 @@ export function GeneratePanel({
               <p className="truncate text-sm text-[var(--ink-soft)]">
                 {user ? "保存后同步到云端（含封面）" : "关闭时自动保存草稿"}
               </p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={saving || busy}
-                onClick={() => setConfirmDelete(true)}
-              >
-                删除
-              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -1256,22 +1280,6 @@ export function GeneratePanel({
         </div>
       </div>
 
-      <ConfirmDialog
-        open={confirmDelete}
-        title="确定删除这篇草稿？"
-        message={"删除后不可恢复，也不会自动补一篇新的。"}
-        confirmLabel="删除"
-        cancelLabel="取消"
-        danger
-        onConfirm={() => {
-          window.clearTimeout(persistTimerRef.current);
-          registerOpenEditor(null);
-          deletePost(post.id);
-          setConfirmDelete(false);
-          onClose?.();
-        }}
-        onCancel={() => setConfirmDelete(false)}
-      />
       <ConfirmDialog
         open={confirmPublish}
         title="确认发布？"

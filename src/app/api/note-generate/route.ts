@@ -37,6 +37,8 @@ type NoteGenerateBody = {
     name?: string;
     earlier?: { title?: string; excerpt?: string }[];
   };
+  /** Inspiration inbox items not yet attached to this note. */
+  inbox?: string[];
 };
 
 function cleanMaterials(list: string[]): string[] {
@@ -102,6 +104,9 @@ export async function POST(req: Request) {
   const materials = cleanMaterials(
     Array.isArray(input.materials) ? input.materials.map(String) : [],
   );
+  const inbox = cleanMaterials(
+    Array.isArray(input.inbox) ? input.inbox.map(String) : [],
+  ).filter((text) => !materials.includes(text));
   const angle = String(input.angle || "").trim().slice(0, 160);
   const format = String(input.format || "story").trim();
   const contentMix = String(input.persona?.contentMix || "").trim();
@@ -168,6 +173,7 @@ export async function POST(req: Request) {
     "你是小红书博主，用第一人称写能直接发的日记体正文。",
     "硬性规则：",
     "0. 先逐句读【用户自己写的人设提示词】。节奏、写什么、不写什么、事实和口气都按用户原话。推荐结构和范文都不能改掉用户写明的要求。人设和素材没写过的经历不要编。",
+    "0b. 若给了【灵感收集箱】，和本篇栏目相关的用来定这篇的走向，并写进正文。无关的不要硬塞。不要把灵感改成另一件事。",
     "1. 只输出正文，不要标题、不要话题标签、不要解释。",
     "2. 短句、频繁换行，一段一两句，段与段空一行。像自己打字，不像小作文。",
     preserveUserEdit
@@ -179,7 +185,7 @@ export async function POST(req: Request) {
     "5. 禁止空话：坚持不懈、不可思议、赋能、底层逻辑、一定要加油。规划黑话也不要：变量、节律、耗竭、复盘清单。",
     preserveUserEdit
       ? "6. 不要为了凑字数改写。长度跟着用户原文走。"
-      : "6. 必须写满 550～900 字，用完整句子，不要一行两三个词的提纲。专有名词可保留英文（AI Agent、PM、JD）。可用 0～3 个 emoji 做小节标记（如 💡✨），不要堆。",
+      : "6. 必须写满 550～900 字。每一句都要写完，不能停在半个词或半个数字上，也不要把标题从中间截断后当成正文开头。专有名词可保留英文（AI Agent、PM、JD）。可用 0～3 个 emoji 做小节标记（如 💡✨），不要堆。",
     preserveUserEdit
       ? "7. 正文是用户已经亲手改过的成稿。必须原样保留用户的句子、换行和段落顺序。禁止换开头，禁止重排，禁止换成另一篇。只把【补充当下情况】里尚未写过的事实，用同样的口气补进最合适的位置。用户写过的句子不要改词。"
       : "7. 若给了上一版正文：换开头和段落顺序，但【补充当下情况】【灵感素材】以及上一版里已经用上的这些事实，一条都不能丢。",
@@ -228,6 +234,9 @@ export async function POST(req: Request) {
     materials.length
       ? `【必用事实·灵感素材】必须写进正文，不要改名、不要省略：\n${materials.join("\n---\n")}`
       : "【必用事实·灵感素材】无",
+    inbox.length
+      ? `【灵感收集箱】还没挂到这篇上的素材。和这篇栏目相关的用来定走向，并写进正文；无关的跳过：\n${inbox.join("\n---\n")}`
+      : "",
     `标题：${title}`,
     angle ? `写作角度：${angle}` : "",
     seriesBlock,
@@ -238,8 +247,8 @@ export async function POST(req: Request) {
       : "",
     preserveUserEdit
       ? "请输出补完的全文。用户原来的句子要还在，不要整篇重写。"
-      : extra || materials.length
-        ? "请直接写正文。补充当下情况和灵感素材里的事实必须全部用上，不要因为重写而丢掉。"
+      : extra || materials.length || inbox.length
+        ? "请直接写正文。补充当下情况和已经挂上的灵感必须全部用上。收集箱里和这篇相关的也要写进正文。"
         : "请直接写正文。",
   ]
     .filter(Boolean)

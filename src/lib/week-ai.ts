@@ -24,6 +24,7 @@ export async function generateWeekTopicsWithAi(input: {
   earlier: EarlierNoteBrief[];
   phaseLabel: string;
   phaseFocus: string;
+  insights?: { text: string; pillar?: string }[];
 }): Promise<WeekTopicPatch[]> {
   const res = await fetch("/api/week-topics", {
     method: "POST",
@@ -45,6 +46,13 @@ export async function generateWeekTopicsWithAi(input: {
       phaseFocus: input.phaseFocus,
       planningPrompt: plannerFor(input.persona).prompt,
       earlier: input.earlier.slice(0, 12),
+      insights: (input.insights ?? [])
+        .map((item) => ({
+          text: item.text.trim().slice(0, 240),
+          pillar: item.pillar || "",
+        }))
+        .filter((item) => item.text)
+        .slice(0, 8),
       posts: input.posts.map((post) => ({
         id: post.id,
         pillar: post.pillar,

@@ -1,4 +1,5 @@
 import { personaDomainText, type CreatorPersona, type PillarId } from "./persona";
+import { calendarTitle, phraseWithin } from "./phrase";
 
 type PlannedNote = {
   titleHint: string;
@@ -6,6 +7,8 @@ type PlannedNote = {
   pillar: PillarId;
   format: "story" | "tips" | "emotion";
   weekStart: string;
+  draft?: { titles?: string[]; body?: string };
+  status?: "planned" | "drafted" | "published";
 };
 
 function daysBetween(fromIso: string, toIso: string): number {
@@ -23,6 +26,10 @@ export type LaneContext = {
   origin: string;
   earlier: PlannedNote[];
   earlierInLane: PlannedNote[];
+  /** Highest 求职第N天 already written anywhere, including later drafts. */
+  diaryFloor?: number;
+  /** Unused inspiration cards that can steer this note. */
+  insights?: { text: string; pillar?: string }[];
 };
 
 export type LaneDef = {
@@ -42,6 +49,8 @@ export type PersonaPlanner = {
 };
 
 function clip(input: string, max: number): string {
+  const fitted = phraseWithin(input.trim(), max);
+  if (fitted) return fitted;
   return Array.from(input.trim()).slice(0, max).join("");
 }
 
@@ -63,7 +72,7 @@ export function personaSubjects(persona: CreatorPersona): string[] {
   for (const item of raw) {
     const text = item.replace(/\s+/g, " ").trim();
     const key = text.replace(/\s/g, "").slice(0, 10);
-    if (key.length < 2 || seen.has(key) || isWritingRule(text)) continue;
+    if (key.length < 2 || seen.has(key) || isWritingRule(text) || isColumnCatalog(text)) continue;
     seen.add(key);
     out.push(text);
   }
@@ -104,8 +113,24 @@ function personaBlob(persona: CreatorPersona): string {
   ].join("\n");
 }
 
+const COLUMN_LABELS = ["重启笔记", "求职干货", "求职日记", "小日常", "干货", "本周工作", "用车日记"];
+
+function columnHits(text: string): number {
+  return COLUMN_LABELS.filter((name) => text.includes(name)).length;
+}
+
+function isColumnCatalog(text: string): boolean {
+  const hits = columnHits(text);
+  if (hits >= 2) return true;
+  return hits >= 1 && /不定时|掉落|栏目/.test(text);
+}
+
 function isScheduleRule(text: string): boolean {
-  return /每\s*\d+\s*天/.test(text) || /每十天|每七天|每周|每两周|每2周/.test(text);
+  return (
+    /每\s*\d+\s*天/.test(text) ||
+    /每十天|每七天|每周|每两周|每2周/.test(text) ||
+    /不定时|掉落|天一?更新|\d+\s*[-~～到至]\s*\d+\s*天/.test(text)
+  );
 }
 
 function isWritingRule(text: string): boolean {
@@ -138,7 +163,7 @@ function columnBrief(persona: CreatorPersona, laneLabel: string): string | null 
       .join("")
       .replace(/^[，,：:\s]+|[，,：:\s]+$/g, "")
       .trim();
-    if (rest.length >= 4) return rest;
+    if (rest.length >= 4 && !isColumnCatalog(rest)) return rest;
   }
   return null;
 }
@@ -162,6 +187,52 @@ function sentenceMentionsLane(sentence: string, laneLabel: string): boolean {
     return true;
   }
   return false;
+}
+
+/** Account-wide rhythm, such as「整体保持2-4天一更新」. Column rules like 每10天 stay separate. */
+export function overallUpdateDays(
+  persona: CreatorPersona,
+): { min: number; max: number } | null {
+  const sentences = personaBlob(persona)
+    .split(/[。；\n]/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+  for (const sentence of sentences) {
+    if (!/更新|一篇|一次|频率/.test(sentence)) continue;
+    if (/每\s*\d+\s*天/.test(sentence) && !/\d+\s*[-~～到至]\s*\d+\s*天/.test(sentence)) {
+      continue;
+    }
+    const match = /(\d+)\s*[-~～到至]\s*(\d+)\s*天/.exec(sentence);
+    if (!match) continue;
+    let min = Number(match[1]);
+    let max = Number(match[2]);
+    if (min > max) [min, max] = [max, min];
+    if (min >= 1 && max <= 30) return { min, max };
+  }
+  return null;
+}
+
+/** How many notes fit in a Monday week while every gap, including into next Monday, stays in range. */
+export function updateSpacing(range: { min: number; max: number }): {
+  count: number;
+  step: number;
+} {
+  const mid = Math.round((range.min + range.max) / 2);
+  const steps = [
+    ...Array.from({ length: mid - range.min + 1 }, (_, i) => mid - i),
+    ...Array.from({ length: range.max - mid }, (_, i) => mid + 1 + i),
+  ];
+  for (const step of steps) {
+    for (let k = 1; k <= 6; k++) {
+      const last = k * step;
+      if (last >= 7) break;
+      const wrap = 7 - last;
+      if (wrap >= range.min && wrap <= range.max) {
+        return { count: k + 1, step };
+      }
+    }
+  }
+  return { count: 2, step: Math.min(range.max, Math.max(range.min, mid)) };
 }
 
 /** Read a column cadence the user wrote, such as「求职日记每10天一篇」. */
@@ -188,35 +259,94 @@ export function laneCadenceDays(
   return null;
 }
 
-function steppedDiaryDay(earlierInLane: PlannedNote[], every: number): number {
+/** A job-search day, whether the title says 求职第100天 or 求职100天. */
+export function diaryDayInText(text: string): number {
+  const re = /求职\s*第?\s*(\d+)\s*天/g;
   let max = 0;
-  for (const note of earlierInLane) {
-    const matched = /求职第(\d+)天/.exec(note.titleHint);
-    if (matched) max = Math.max(max, Number(matched[1]));
+  let matched: RegExpExecArray | null;
+  while ((matched = re.exec(text))) {
+    max = Math.max(max, Number(matched[1]));
   }
+  return max;
+}
+
+/** Furthest job-search day already written in titles or body. */
+export function maxDiaryDay(
+  notes: Array<{
+    titleHint?: string;
+    draft?: { titles?: string[]; body?: string };
+  }>,
+): number {
+  let max = 0;
+  for (const note of notes) {
+    const texts = [
+      note.titleHint || "",
+      ...(note.draft?.titles ?? []),
+      note.draft?.body || "",
+    ];
+    for (const text of texts) max = Math.max(max, diaryDayInText(text));
+  }
+  return max;
+}
+
+function nextDiaryDay(notes: PlannedNote[], every: number, floor = 0): number {
+  const max = Math.max(floor, maxDiaryDay(notes));
   return max ? max + every : every;
 }
 
-function markerDay(lane: LaneDef, earlier: PlannedNote[]): number | null {
+function userDiaryDay(notes: PlannedNote[]): number {
+  return maxDiaryDay(
+    notes.filter((note) => note.status === "drafted" || note.status === "published"),
+  );
+}
+
+/** Story already passed this calendar week, and the next chapter is not planned yet. */
+function diaryCatchUp(
+  lane: LaneDef,
+  earlier: PlannedNote[],
+  schedule: { weekStart: string },
+): boolean {
+  if (lane.id !== "diary" && lane.label !== "求职日记") return false;
+  if (!lane.cadenceDays) return false;
+  const written = userDiaryDay(earlier);
+  if (!written) return false;
+  let anchor = "";
+  for (const note of earlier) {
+    if (maxDiaryDay([note]) >= written && note.weekStart > anchor) anchor = note.weekStart;
+  }
+  if (!anchor || schedule.weekStart <= anchor) return false;
+  return !earlier.some((note) => maxDiaryDay([note]) > written);
+}
+
+function markerDay(
+  lane: LaneDef,
+  earlier: PlannedNote[],
+  diaryFloor = 0,
+): number | null {
   if (!lane.cadenceDays) return null;
   if (lane.id === "diary" || lane.label === "求职日记") {
     const inLane = earlier.filter(
-      (post) => post.lane === lane.label || /求职第\d+天/.test(post.titleHint),
+      (post) =>
+        post.lane === lane.label ||
+        diaryDayInText(
+          `${post.titleHint} ${(post.draft?.titles ?? []).join(" ")} ${post.draft?.body || ""}`,
+        ) > 0,
     );
-    return steppedDiaryDay(inLane, lane.cadenceDays);
+    return nextDiaryDay(inLane, lane.cadenceDays, diaryFloor);
   }
   const count = earlier.filter((post) => post.lane === lane.label).length;
   return (count + 1) * lane.cadenceDays;
 }
 
 function jobDay(ctx: LaneContext): number {
-  let max = 0;
-  for (const note of ctx.earlierInLane) {
-    const matched = /求职第(\d+)天/.exec(note.titleHint);
-    if (matched) max = Math.max(max, Number(matched[1]));
-  }
-  const byWeek = Math.max(7, daysBetween(ctx.origin, ctx.weekStart) + 7);
-  return Math.max(byWeek, max + 7);
+  const every = laneCadenceDays(ctx.persona, "求职日记") ?? 7;
+  const max = Math.max(
+    ctx.diaryFloor ?? 0,
+    maxDiaryDay(ctx.earlier),
+    maxDiaryDay(ctx.earlierInLane),
+  );
+  if (max) return max + every;
+  return Math.max(7, daysBetween(ctx.origin, ctx.weekStart) + 7);
 }
 
 function voiceLine(persona: CreatorPersona): string {
@@ -269,9 +399,15 @@ function routePrompt(
       .map(
         (lane) =>
           lane.label === "求职日记"
-            ? `节奏：求职日记每${lane.cadenceDays}天一篇。标题从求职第${lane.cadenceDays}天开始，之后每次加${lane.cadenceDays}天，不要改成别的天数。`
+            ? `节奏：求职日记每${lane.cadenceDays}天一篇。下一篇天数必须晚于已经写过的最远一天，间隔仍是${lane.cadenceDays}天，不要写回更早的天数。`
             : `节奏：${lane.label}每${lane.cadenceDays}天一篇。`,
       ),
+    (() => {
+      const overall = overallUpdateDays(persona);
+      return overall
+        ? `整体节奏：每${overall.min}到${overall.max}天发一篇。求职日记仍按自己的天数，其它栏目补在中间，使相邻两篇相差${overall.min}到${overall.max}天。不要排成一周只发一篇，也不要把几篇挤在同一天。`
+        : "";
+    })(),
   ].join("\n");
 }
 
@@ -287,6 +423,48 @@ function makePlanner(
   return { prompt: routePrompt(persona, routeName, withCadence), lanes: withCadence };
 }
 
+/** Complete job-search progress lines that fit after 「求职第N天｜」. */
+export function diarySubtitles(
+  persona: CreatorPersona,
+  room: number,
+  extras: string[] = [],
+  earlier: PlannedNote[] = [],
+): string[] {
+  const raws = [
+    ...extras,
+    persona.stage,
+    ...persona.trustAnchors,
+    ...persona.noteTags.map((tag) => tag.replace(/^#/, "")),
+  ];
+  const out: string[] = [];
+  for (const raw of raws) {
+    const text = raw.replace(/\s+/g, " ").trim();
+    if (!text || isColumnCatalog(text) || isWritingRule(text) || columnHits(text) > 0) {
+      continue;
+    }
+    const phrase = phraseWithin(text, room);
+    if (!phrase || out.includes(phrase)) continue;
+    if (isScheduleRule(phrase) || isColumnCatalog(phrase) || columnHits(phrase) > 0) continue;
+    if (/求职第?\d+天/.test(phrase)) continue;
+    if (earlier.some((post) => mentioned(post.titleHint, phrase))) continue;
+    out.push(phrase);
+  }
+  return out;
+}
+
+export function diaryTitle(prefix: string, persona: CreatorPersona, earlier: PlannedNote[], subject: string): string {
+  const room = 20 - Array.from(prefix).length - 1;
+  const phrase = diarySubtitles(persona, room, [subject], earlier)[0];
+  return phrase ? `${prefix}｜${phrase}` : prefix;
+}
+
+function titled(prefix: string, subject: string, suffix = ""): string {
+  const room = 20 - Array.from(prefix).length - (suffix ? Array.from(suffix).length : 0) - 1;
+  const piece = phraseWithin(subject, room);
+  if (!piece) return `${prefix}${suffix}`;
+  return `${prefix}｜${piece}${suffix}`;
+}
+
 function titleSubject(subject: string): string {
   const stripped = subject.replace(/^(只记这段|只记|记录|写)/, "").trim();
   return stripped.length >= 2 ? stripped : subject;
@@ -295,10 +473,13 @@ function titleSubject(subject: string): string {
 function subjectTitle(prefix: string) {
   return (subject: string, _ctx: LaneContext, continued: boolean) => {
     const source = titleSubject(subject);
-    const core = clip(source, prefix ? 12 : 16);
-    if (!continued) return prefix ? `${prefix}${core}` : core;
-    const room = (prefix ? 12 : 16) - 3;
-    return prefix ? `${prefix}${clip(source, room)}下一段` : `${clip(source, 13)}下一段`;
+    const max = (prefix ? 12 : 16) - (continued ? 3 : 0);
+    const core = calendarTitle(source, max);
+    const head = prefix.replace(/[｜|]$/, "");
+    if (!core) return head || "这一篇";
+    const tail = continued ? `${core}下一段` : core;
+    const title = prefix ? `${prefix}${tail}` : tail;
+    return calendarTitle(title) || head || "这一篇";
   };
 }
 
@@ -318,12 +499,13 @@ function resignPlanner(persona: CreatorPersona): PersonaPlanner {
       pillar: "resume",
       format: "story",
       role: "按用户写明的天数间隔更新。下一篇只写这段新发生的事，天数不要改成别的间隔。",
-      title: (subject, ctx, continued) => {
+      title: (subject, ctx) => {
         const every = laneCadenceDays(ctx.persona, "求职日记");
         const day = every
-          ? steppedDiaryDay(ctx.earlierInLane, every)
+          ? nextDiaryDay(ctx.earlier, every, ctx.diaryFloor ?? 0)
           : jobDay(ctx);
-        return `求职第${day}天｜${clip(titleSubject(subject), 8)}`;
+        const prefix = `求职第${day}天`;
+        return diaryTitle(prefix, ctx.persona, ctx.earlier, subject);
       },
     },
     {
@@ -355,7 +537,7 @@ function careerPlanner(persona: CreatorPersona): PersonaPlanner {
       format: "story",
       role: "按周记录工作进展，下一周只写新发生的事。",
       title: (subject, ctx, continued) =>
-        `工作第${ctx.week}周｜${clip(subject, 8)}${continued ? "新进展" : ""}`,
+        titled(`工作第${ctx.week}周`, subject, continued ? "新进展" : ""),
     },
     {
       id: "method",
@@ -402,7 +584,7 @@ function lifePlanner(persona: CreatorPersona): PersonaPlanner {
       format: "story",
       role: "同一个方向的下一次变化，写新的进展。",
       title: (subject, ctx, continued) =>
-        `习惯第${ctx.earlierInLane.length + 1}次｜${clip(subject, 8)}${continued ? "新变化" : ""}`,
+        titled(`习惯第${ctx.earlierInLane.length + 1}次`, subject, continued ? "新变化" : ""),
     },
     {
       id: "relation",
@@ -433,7 +615,7 @@ function homePlanner(persona: CreatorPersona): PersonaPlanner {
       format: "story",
       role: "改造按步骤往后，下一步不重讲上一步。",
       title: (subject, ctx, continued) =>
-        `改造第${ctx.earlierInLane.length + 1}步｜${clip(subject, 8)}${continued ? "下一步" : ""}`,
+        titled(`改造第${ctx.earlierInLane.length + 1}步`, subject, continued ? "下一步" : ""),
     },
     {
       id: "method",
@@ -472,7 +654,7 @@ function beautyPlanner(persona: CreatorPersona): PersonaPlanner {
       format: "story",
       role: "每一次试色都是新的上脸结果。",
       title: (subject, ctx, continued) =>
-        `试色第${ctx.earlierInLane.length + 1}次｜${clip(subject, 8)}${continued ? "新结果" : ""}`,
+        titled(`试色第${ctx.earlierInLane.length + 1}次`, subject, continued ? "新结果" : ""),
     },
     {
       id: "steps",
@@ -511,7 +693,7 @@ function autoPlanner(persona: CreatorPersona): PersonaPlanner {
       format: "story",
       role: "按周写新的里程和路况。",
       title: (subject, ctx, continued) =>
-        `用车第${ctx.week}周｜${clip(subject, 8)}${continued ? "新路况" : ""}`,
+        titled(`用车第${ctx.week}周`, subject, continued ? "新路况" : ""),
     },
     {
       id: "care",
@@ -578,7 +760,8 @@ export function laneOfPost(post: PlannedNote, planner: PersonaPlanner): string {
   if (post.lane && planner.lanes.some((lane) => lane.label === post.lane)) {
     return post.lane;
   }
-  if (/求职第\d+天/.test(post.titleHint)) return "求职日记";
+  const written = `${post.titleHint} ${(post.draft?.titles ?? []).join(" ")} ${post.draft?.body || ""}`;
+  if (diaryDayInText(written) > 0) return "求职日记";
   if (/^工作第\d+周/.test(post.titleHint)) return "本周工作";
   if (/^用车第\d+周/.test(post.titleHint)) return "用车日记";
   if (/^改造第\d+步/.test(post.titleHint)) return "改造进度";
@@ -606,13 +789,20 @@ function leastFilled(planner: PersonaPlanner, earlier: PlannedNote[], pool: Lane
 export function nextLane(
   planner: PersonaPlanner,
   earlier: PlannedNote[],
-  schedule?: { origin: string; weekStart: string },
+  schedule?: { origin: string; weekStart: string; diaryFloor?: number },
 ): LaneDef {
   if (schedule) {
     const weekEnd = daysBetween(schedule.origin, schedule.weekStart) + 7;
     const due = planner.lanes
-      .map((lane) => ({ lane, day: markerDay(lane, earlier) }))
-      .filter((item): item is { lane: LaneDef; day: number } => item.day != null && item.day <= weekEnd)
+      .map((lane) => ({
+        lane,
+        day: markerDay(lane, earlier, schedule.diaryFloor ?? 0),
+      }))
+      .filter(
+        (item): item is { lane: LaneDef; day: number } =>
+          item.day != null &&
+          (item.day <= weekEnd || diaryCatchUp(item.lane, earlier, schedule)),
+      )
       .sort((a, b) => a.day - b.day);
     if (due.length) return due[0].lane;
     const flexible = planner.lanes.filter((lane) => !lane.cadenceDays);
@@ -621,15 +811,34 @@ export function nextLane(
   return leastFilled(planner, earlier, planner.lanes);
 }
 
+function takeInsight(
+  ctx: LaneContext,
+  pillar: string,
+): { text: string; pillar?: string } | null {
+  const pool = ctx.insights;
+  if (!pool?.length) return null;
+  const match = pool.findIndex((item) => item.pillar === pillar);
+  const index = match >= 0 ? match : 0;
+  const [item] = pool.splice(index, 1);
+  return item ?? null;
+}
+
 export function topicForLane(
   lane: LaneDef,
   ctx: LaneContext,
 ): { title: string; angle: string } {
   const earlier = ctx.earlier?.length ? ctx.earlier : ctx.earlierInLane;
   const subject = takeSubject(ctx.persona, earlier, lane.label);
+  const insight = takeInsight(ctx, lane.pillar);
+  // A long inspiration steers the angle. Only a short clause may become the title.
+  const insightLine = insight ? calendarTitle(insight.text, 16) : "";
+  const lead = insightLine || subject.text;
+  const angle = angleFor(lane, subject.text, ctx, subject.continued);
   return {
-    title: lane.title(subject.text, ctx, subject.continued),
-    angle: angleFor(lane, subject.text, ctx, subject.continued),
+    title: lane.title(lead, ctx, subject.continued),
+    angle: insight
+      ? `${angle}走向用这条灵感里的事实：「${clip(insight.text, 80)}」。`
+      : angle,
   };
 }
 

@@ -197,6 +197,9 @@ export function CalendarBoard({
                     </span>
                   )}
                   <span className="text-[var(--ink-soft)]">{statusLabel(post)}</span>
+                  {post.status !== "published" && post.plannedFor ? (
+                    <span className="text-[var(--ink-soft)]">{post.plannedFor.slice(5)}</span>
+                  ) : null}
                 </div>
                 <p className="mt-1 text-sm font-medium text-[var(--ink)]">
                   {post.titleHint}
@@ -212,17 +215,6 @@ export function CalendarBoard({
                   </p>
                 ) : null}
               </button>
-              {published ? null : (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  className="mt-0.5 hidden shrink-0 rounded-[8px] sm:inline-flex"
-                  onClick={() => setPendingDeleteId(post.id)}
-                >
-                  删除
-                </Button>
-              )}
               <Button
                 type="button"
                 size="xs"
@@ -233,21 +225,11 @@ export function CalendarBoard({
                 {actionLabel(post)}
               </Button>
             </div>
-            <div className="mt-3 flex gap-2 sm:hidden">
-              {published ? null : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-10 flex-1 rounded-[8px]"
-                  onClick={() => setPendingDeleteId(post.id)}
-                >
-                  删除
-                </Button>
-              )}
+            <div className="mt-3 sm:hidden">
               <Button
                 type="button"
                 variant={published ? "outline" : "default"}
-                className={`h-10 flex-1 rounded-[8px] ${actionClass}`}
+                className={`h-10 w-full rounded-[8px] ${actionClass}`}
                 onClick={() => void openNote(post)}
               >
                 {actionLabel(post)}
@@ -294,63 +276,41 @@ export function CalendarBoard({
     );
   }
 
-  function renderNext(compact: boolean) {
+  function renderNext() {
     if (!nextPost) return null;
     const label = actionLabel(nextPost);
     return (
-      <div
-        className={
-          compact
-            ? "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--coral)] bg-[var(--paper)] px-3.5 py-2.5 shadow-[0_12px_28px_-22px_rgba(60,30,30,0.45)]"
-            : "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--coral)] bg-[var(--paper)] p-4"
-        }
-      >
-        <div className="min-w-0 flex-1">
-          <p className="text-xs text-[var(--coral)]">
-            下一篇 · {nextPost.status === "drafted" ? "已起草" : "待写"} · 第{" "}
-            {nextPost.week} 周
-          </p>
-          <p
-            className={`mt-1 font-medium text-[var(--ink)] ${
-              compact ? "text-sm" : "font-display text-lg"
-            }`}
-          >
-            {nextPost.titleHint}
-          </p>
-        </div>
-        <div className={`flex gap-2 ${compact ? "" : "mt-3 w-full sm:mt-0 sm:w-auto"}`}>
+      <SwipeDeleteRow onDelete={() => setPendingDeleteId(nextPost.id)}>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--coral)] bg-[var(--paper)] p-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-[var(--coral)]">
+              下一篇 · {nextPost.status === "drafted" ? "已起草" : "待写"} · 第{" "}
+              {nextPost.week} 周
+              {nextPost.plannedFor ? ` · ${nextPost.plannedFor.slice(5)}` : ""}
+            </p>
+            <p className="font-display mt-1 text-lg font-medium text-[var(--ink)]">
+              {nextPost.titleHint}
+            </p>
+          </div>
           <Button
             type="button"
-            variant="outline"
-            className={`rounded-[8px] ${compact ? "h-9 shrink-0" : "h-10 flex-1 sm:flex-none"}`}
-            onClick={() => setPendingDeleteId(nextPost.id)}
-          >
-            删除
-          </Button>
-          <Button
-            type="button"
-            className={`rounded-[8px] bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] ${
-              compact ? "h-9 shrink-0" : "h-10 flex-1 sm:flex-none"
-            }`}
+            className="mt-3 h-10 w-full rounded-[8px] bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:mt-0 sm:w-auto"
             onClick={() => void openNote(nextPost)}
           >
             {label}
           </Button>
         </div>
-      </div>
+      </SwipeDeleteRow>
     );
   }
 
-  const pinVisible = foldable && publishedOpen && Boolean(nextPost);
+  const nextInWeekList = visibleOpenWeeks.some((group) =>
+    group.posts.some((post) => post.id === nextPost?.id),
+  );
   const frontierOnLastWeek = visibleOpenWeeks.length > 0;
 
   return (
-    <div className={`space-y-5 ${pinVisible ? "pb-24 sm:pb-0" : ""}`}>
-      {pinVisible ? (
-        <div className="fixed inset-x-4 bottom-4 z-20 sm:sticky sm:inset-x-auto sm:bottom-auto sm:top-2">
-          {renderNext(true)}
-        </div>
-      ) : null}
+    <div className="space-y-5">
 
       {publishedCount > 0 ? (
         <section ref={archiveRef} aria-label="已发布" className="space-y-3">
@@ -402,7 +362,7 @@ export function CalendarBoard({
       {nextPost || visibleOpenWeeks.length > 0 ? (
         <section aria-label="进行中" className="space-y-3">
           <h2 className="font-display text-base text-[var(--ink)]">进行中</h2>
-          {nextPost && !pinVisible ? renderNext(false) : null}
+          {nextPost && !nextInWeekList ? renderNext() : null}
           {visibleOpenWeeks.map((group, index) => (
             <div key={group.key}>
               {renderWeek(

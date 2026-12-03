@@ -224,6 +224,30 @@ export function processInsights(
   });
 }
 
+/** Inspirations not yet attached to a live note, and not already used as a note's direction. */
+export function openDirectionInsights(
+  insights: InsightCard[],
+  posts: { id: string; titleHint?: string; angle?: string; draft?: { body?: string } }[],
+): { text: string; pillar: PillarId }[] {
+  const live = new Set(posts.map((post) => post.id));
+  const usedText = posts
+    .map((post) => `${post.titleHint || ""}\n${post.angle || ""}\n${post.draft?.body || ""}`)
+    .join("\n")
+    .replace(/\s/g, "");
+  const out: { text: string; pillar: PillarId }[] = [];
+  for (const insight of insights) {
+    const used = (insight.assignedPostIds || []).some((id) => live.has(id));
+    if (used) continue;
+    const text = (insight.raw || insight.polished || insight.summary || "").trim();
+    if (text.length < 4) continue;
+    const key = text.replace(/\s/g, "").slice(0, 24);
+    if (key.length >= 8 && usedText.includes(key)) continue;
+    out.push({ text: text.slice(0, 240), pillar: insight.pillar });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function recommendPostsForInsight(
   insight: InsightCard,
   posts: CalendarPost[],

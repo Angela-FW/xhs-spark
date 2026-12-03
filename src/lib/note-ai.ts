@@ -23,6 +23,7 @@ export type NoteInsightFact = {
   id: string;
   raw?: string;
   polished?: string;
+  assignedPostIds?: string[];
 };
 
 function sleep(ms: number) {
@@ -56,6 +57,28 @@ export function materialsForPrompt(
   return out.slice(0, 8);
 }
 
+function inboxForPrompt(
+  post: CalendarPost,
+  insights?: NoteInsightFact[],
+): string[] {
+  const attached = new Set(
+    post.materials
+      .map((item) => item.sourceInsightId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const out: string[] = [];
+  for (const insight of insights ?? []) {
+    if (insight.id && attached.has(insight.id)) continue;
+    if ((insight.assignedPostIds || []).some((id) => id && id !== post.id)) continue;
+    const text = tidyFact(insight.raw) || tidyFact(insight.polished);
+    if (text.length < 4) continue;
+    if (out.includes(text)) continue;
+    out.push(text.slice(0, 240));
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
 async function fetchNoteBodyOnce(
   post: CalendarPost,
   persona: CreatorPersona,
@@ -75,6 +98,7 @@ async function fetchNoteBodyOnce(
       format: post.format,
       pillar: post.pillar,
       materials: materialsForPrompt(post, insights),
+      inbox: inboxForPrompt(post, insights),
       persona: {
         name: persona.name,
         age: persona.age,

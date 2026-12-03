@@ -34,6 +34,7 @@ import {
   plannerHasContent,
   PLANNER_STORAGE_CLEARED_EVENT,
   readLivePlannerState,
+  rewriteCollidingPlannedPosts,
   syncActiveWorkspace,
   type AppState,
 } from "@/lib/store";
@@ -303,19 +304,30 @@ function CloudSyncBridge({
               readOpenEditorDraft(),
             );
             if (!refreshed.applyLocal) return current;
-            const painted = preserveInsightDeletions(refreshed.applyLocal, seeded);
-            lastPushedFp.current = syncFingerprint(painted);
+            const painted = rewriteCollidingPlannedPosts(
+              preserveInsightDeletions(refreshed.applyLocal, seeded),
+            );
+            if (syncFingerprint(painted) === remoteFp) {
+              lastPushedFp.current = remoteFp;
+            }
             return painted;
           });
         } else if (!opts?.quiet) {
           lastPushedFp.current = remoteFp || syncFingerprint(plan.upload ?? local);
           if (remoteAt) lastPushedAt.current = remoteAt;
         }
-        if (plan.upload) {
-          const liveNow = syncActiveWorkspace(
-            readLivePlannerState() ?? localRef.current,
-          );
-          const upload = preserveInsightDeletions(plan.upload, liveNow);
+        const liveNow = syncActiveWorkspace(
+          readLivePlannerState() ?? localRef.current,
+        );
+        const uploadSource = plan.upload
+          ? preserveInsightDeletions(plan.upload, liveNow)
+          : canApply
+            ? plan.applyLocal
+            : null;
+        const upload = uploadSource
+          ? rewriteCollidingPlannedPosts(uploadSource)
+          : null;
+        if (upload && syncFingerprint(upload) !== remoteFp) {
           pendingPush.current = upload;
           try {
             await pushNowRef.current(upload);

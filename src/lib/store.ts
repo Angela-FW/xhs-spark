@@ -1,3 +1,6 @@
+import { diaryDayInText, diaryTitle, maxDiaryDay, overallUpdateDays, updateSpacing } from "./persona-planners";
+import { phraseWithin, repairQuotedCuts } from "./phrase";
+import { openDirectionInsights } from "./insights";
 import {
   postDraftHasUserInputs,
   type CalendarPost,
@@ -14,7 +17,9 @@ import {
   buildYearCalendar,
   mondayOfContainingWeek,
   mondayOnOrAfter,
+  diffCalendarDays,
   todayLocal,
+  uniqueCalendarPostId,
   weekNumberForDate,
   weekStartForWeek,
 } from "./year-calendar";
@@ -1022,6 +1027,8 @@ export function rebuildCalendarFromPersona(
     usedTitles,
     usedThemes,
     earlierPosts: locked,
+    diaryFloor: maxDiaryDay(locked),
+    insights: openDirectionInsights(state.insights, locked),
   });
 
   const posts = [...locked, ...built.posts].sort(
@@ -1074,6 +1081,7 @@ export function rewriteCollidingPlannedPosts(state: AppState): AppState {
   );
   const history: CalendarPost[] = [];
   const replacements = new Map<string, CalendarPost>();
+  const insightPool = openDirectionInsights(state.insights, ordered);
 
   for (const post of ordered) {
     const locked =
@@ -1087,6 +1095,8 @@ export function rewriteCollidingPlannedPosts(state: AppState): AppState {
       weekStart: post.weekStart,
       persona,
       earlierPosts: history,
+      diaryFloor: maxDiaryDay(history),
+      insights: insightPool,
       count: 1,
     });
     const fresh = built.posts[0];
@@ -1114,18 +1124,117 @@ export function rewriteCollidingPlannedPosts(state: AppState): AppState {
     history.push(next);
   }
 
-  if (!replacements.size) return state;
-  return {
+  const titled = state.posts.map((post) => replacements.get(post.id) ?? post);
+  const titles = titled.map((post) => post.titleHint);
+  let angleChanged = false;
+  const posts = titled.map((post) => {
+    if (post.status === "published") return post;
+    let next = post;
+    const bare = post.titleHint.replace(/\s/g, "").match(/^求职第(\d+)天$/);
+    if (bare) {
+      const withSubtitle = diaryTitle(
+        `求职第${bare[1]}天`,
+        persona,
+        titled.filter((item) => item.id !== post.id),
+        "",
+      );
+      if (withSubtitle !== post.titleHint) {
+        next = { ...next, titleHint: withSubtitle };
+      }
+    }
+    if (next.angle?.includes("「")) {
+      const angle = repairQuotedCuts(next.angle, titles);
+      if (angle !== next.angle) next = { ...next, angle };
+    }
+    if (next !== post) angleChanged = true;
+    return next;
+  });
+  if (!replacements.size && !angleChanged) return state;
+  return { ...state, persona, posts };
+}
+
+function noteOn(post: CalendarPost): string {
+  return post.plannedFor || post.publishedAt || post.weekStart;
+}
+
+/** Notes land every 2–4 days (or whatever range the persona wrote), not in a 7-day clump. */
+function appendSpacedPosts(
+  state: AppState,
+  persona: ReturnType<typeof ensurePersonaTopicSeeds>,
+  cadence: { min: number; max: number },
+): AppState {
+  const { step } = updateSpacing(cadence);
+  const anchor = [...state.posts].sort((a, b) => a.week - b.week).at(-1);
+  const lastDate = state.posts.map(noteOn).sort().at(-1) || anchor?.weekStart || todayLocal();
+  const horizon = addDays(mondayOfContainingWeek(lastDate), 13);
+  let date = addDays(lastDate, step);
+  const today = todayLocal();
+  if (date < today) date = today;
+  const history = [...state.posts];
+  const ids = new Set(history.map((post) => post.id));
+  const usedTitles = new Set(
+    history.flatMap((post) => [post.titleHint, ...(post.draft?.titles ?? [])]),
+  );
+  const usedThemes = coveredThemesFromPosts(history);
+  const added: CalendarPost[] = [];
+  while (date <= horizon && added.length < 4) {
+    const monday = mondayOfContainingWeek(date);
+    const week = anchor
+      ? anchor.week + Math.round(diffCalendarDays(anchor.weekStart, monday) / 7)
+      : 1;
+    const indexInWeek = history.filter((post) => post.week === week).length;
+    const built = buildWeekPosts({
+      week,
+      weekStart: monday,
+      persona,
+      count: 1,
+      usedTitles,
+      usedThemes,
+      earlierPosts: history,
+      diaryFloor: maxDiaryDay(history),
+      insights: openDirectionInsights(state.insights, history),
+    });
+    const fresh = built.posts[0];
+    if (!fresh) break;
+    const placed: CalendarPost = {
+      ...fresh,
+      id: uniqueCalendarPostId(ids, week, indexInWeek),
+      week,
+      weekStart: monday,
+      indexInWeek,
+      plannedFor: date,
+    };
+    added.push(placed);
+    history.push(placed);
+    usedTitles.add(placed.titleHint);
+    date = addDays(date, step);
+  }
+  if (!added.length) return state;
+  const posts = history.sort(
+    (a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek,
+  );
+  const weeks = [...new Set(posts.map((post) => post.week))].sort((a, b) => a - b);
+  const weekMeta = weeks.map((week) => ({
+    week,
+    postsPerWeek: Math.max(
+      state.weekMeta.find((row) => row.week === week)?.postsPerWeek ?? 0,
+      posts.filter((post) => post.week === week).length,
+    ),
+  }));
+  return rollUnpublishedSchedule({
     ...state,
-    persona,
-    posts: state.posts.map((post) => replacements.get(post.id) ?? post),
-  };
+    posts,
+    weekMeta,
+    selectedPostId: state.selectedPostId ?? added[0]?.id ?? null,
+  });
 }
 
 /** Append one more future week of planned posts after the current frontier. */
 export function appendNextCalendarWeek(state: AppState): AppState {
   state = rewriteCollidingPlannedPosts(state);
   const p = ensurePersonaTopicSeeds(state.persona);
+  const cadence = overallUpdateDays(p);
+  if (cadence) return appendSpacedPosts(state, p, cadence);
   const maxWeek = state.posts.reduce((max, post) => Math.max(max, post.week), 0);
   const nextWeek = maxWeek + 1;
   const todayMonday = mondayOfContainingWeek(todayLocal());
@@ -1155,6 +1264,8 @@ export function appendNextCalendarWeek(state: AppState): AppState {
     usedTitles,
     usedThemes,
     earlierPosts: state.posts,
+    diaryFloor: maxDiaryDay(state.posts),
+    insights: openDirectionInsights(state.insights, state.posts),
   });
 
   const posts = [...state.posts, ...built.posts].sort(
@@ -1185,7 +1296,7 @@ export function updatePersonaFields(
 }
 
 function clipTopicTitle(input: string): string {
-  return Array.from(input.trim()).slice(0, 20).join("");
+  return phraseWithin(input, 20) || "";
 }
 
 /** Replace a freshly planned week when the model offers a non-repeating continuation. */
@@ -1207,11 +1318,20 @@ export function applyWeekTopicPatches(
     const titleHint = clipTopicTitle(hit?.titleHint || "");
     const angle = (hit?.angle || "").trim().slice(0, 220);
     if (!titleHint || !angle) return post;
-    const day = /求职第(\d+)天/.exec(post.titleHint);
-    const nextDay = /求职第(\d+)天/.exec(titleHint);
-    if (day && (!nextDay || day[1] !== nextDay[1])) return post;
+    const day = diaryDayInText(post.titleHint);
+    const nextDay = diaryDayInText(titleHint);
+    if (day && nextDay !== day) return post;
+    const furthest = maxDiaryDay(state.posts.filter((item) => item.id !== post.id));
+    if (nextDay && nextDay <= furthest) return post;
     if (post.lane && titleHint && !titleHint.includes(post.lane) && post.lane === "求职日记" && !nextDay) {
       return post;
+    }
+    if (post.lane === "求职日记") {
+      const sub = titleHint.split("｜")[1] || "";
+      if (Array.from(sub).length < 4) return post;
+      if (/重启笔记|求职干货|求职干$|小日常|不定时|掉落|每\d(?!\d)/.test(titleHint)) {
+        return post;
+      }
     }
     if (themeCollides(covered, titleHint)) return post;
     const key = themeKey(titleHint);

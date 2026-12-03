@@ -5,17 +5,22 @@ import {
   ensurePersonaTopicSeeds,
   phaseForWeek,
   personaHookTag,
+  pillarLabel,
   type ContentMix,
   type CreatorPersona,
   type PhaseId,
   type PillarId,
   type TopicSeed,
 } from "./persona";
+import { calendarTitle } from "./phrase";
 import {
   calendarOrigin,
   laneOfPost,
+  maxDiaryDay,
   nextLane,
+  overallUpdateDays,
   plannerFor,
+  updateSpacing,
   topicForLane,
 } from "./persona-planners";
 
@@ -70,6 +75,8 @@ export type CalendarPost = {
   status: PostStatus;
   /** Real local YYYY-MM-DD when marked published; frozen thereafter. */
   publishedAt?: string;
+  /** Planned publish date when the persona asks for a gap shorter than a week. */
+  plannedFor?: string;
   format: "story" | "tips" | "emotion";
   /** This persona's own column, such as 求职日记 or 小日常. */
   lane?: string;
@@ -554,6 +561,10 @@ export function buildWeekPosts(options: {
   usedThemes?: Set<string>;
   cursor?: Record<PillarId, number>;
   earlierPosts?: CalendarPost[];
+  /** Highest 求职第N天 already written, including notes not in earlierPosts. */
+  diaryFloor?: number;
+  /** Unused inspiration cards. One is consumed per note in this week. */
+  insights?: { text: string; pillar?: string }[];
   count?: number;
 }): { week: WeekPlan; posts: CalendarPost[] } {
   const ready = options.persona
@@ -582,15 +593,23 @@ export function buildWeekPosts(options: {
     : ["我只写这一周真实发生的动作"];
   const hookTag = ready ? personaHookTag(ready) : "创作者";
   const phase = phaseForWeek(week, ready);
-  const postsPerWeek = options.count ?? defaultPostsPerWeek(week);
+  const spacing = ready ? overallUpdateDays(ready) : null;
+  const density = spacing ? updateSpacing(spacing) : null;
+  const postsPerWeek = options.count ?? density?.count ?? defaultPostsPerWeek(week);
   const weekPosts: CalendarPost[] = [];
   const planner = ready ? plannerFor(ready) : undefined;
 
   if (planner && ready) {
     const origin = calendarOrigin(options.earlierPosts ?? [], weekStart);
     const history = [...(options.earlierPosts ?? [])];
+    const insightPool = options.insights ?? [];
     for (let i = 0; i < postsPerWeek; i++) {
-      const lane = nextLane(planner, history, { origin, weekStart });
+      const diaryFloor = Math.max(options.diaryFloor ?? 0, maxDiaryDay(history));
+      const lane = nextLane(planner, history, {
+        origin,
+        weekStart,
+        diaryFloor,
+      });
       const earlierInLane = history.filter(
         (post) => laneOfPost(post, planner) === lane.label,
       );
@@ -601,6 +620,8 @@ export function buildWeekPosts(options: {
         origin,
         earlier: history,
         earlierInLane,
+        diaryFloor,
+        insights: insightPool,
       });
       const phaseFocus = ready.phases.find((item) => item.id === phase)?.focus;
       const angle = phaseFocus
@@ -614,13 +635,14 @@ export function buildWeekPosts(options: {
         phase,
         pillar: lane.pillar,
         lane: lane.label,
-        titleHint: topic.title,
+        titleHint: calendarTitle(topic.title) || lane.label,
         angle,
         hooks: [lane.label, topic.title.slice(0, 12)],
         trustAnchor: trustAnchors[(week + i) % trustAnchors.length],
         materials: [],
         status: "planned",
         format: lane.format,
+        plannedFor: density ? addDays(weekStart, i * density.step) : undefined,
       };
       history.push(created);
       weekPosts.push(created);
@@ -655,7 +677,7 @@ export function buildWeekPosts(options: {
       indexInWeek: i,
       phase,
       pillar,
-      titleHint: topic.title,
+      titleHint: calendarTitle(topic.title) || pillarLabel(pillar),
       angle: topic.angle,
       hooks: [...topic.hooks, hookTag],
       trustAnchor,

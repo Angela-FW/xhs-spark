@@ -3,6 +3,8 @@ import {
   personaIdentityLine,
   type CreatorPersona,
 } from "./persona";
+import { diarySubtitles } from "./persona-planners";
+import { phraseWithin } from "./phrase";
 import type { CalendarPost } from "./year-calendar";
 
 export type GeneratedNote = {
@@ -48,16 +50,37 @@ function pick<T>(list: T[], offset: number): T {
 const TITLE_LIMIT = 20;
 
 function clipTitle(input: string): string {
-  return Array.from(input.replace(/\s+/g, "").trim()).slice(0, TITLE_LIMIT).join("");
+  return phraseWithin(input.replace(/\s+/g, ""), TITLE_LIMIT) || "";
 }
 
-function titleLead(input: string, max: number): string {
-  const part =
-    input
-      .split(/[，。；、\n]/)
-      .map((item) => item.trim())
-      .find((item) => item.length >= 2) || input.trim();
-  return Array.from(part).slice(0, max).join("");
+/** Half a word or a diary day with nothing after it. */
+export function isUnreadableTitle(title: string): boolean {
+  const compact = title.replace(/\s/g, "");
+  if (!compact) return true;
+  if (/每\d(?!\d)/.test(compact)) return true;
+  if (/[，、；：｜|]$/.test(compact)) return true;
+  const day = compact.match(/求职第?(\d+)天/);
+  if (!day) return false;
+  const prefix = `求职第${day[1]}天`;
+  if (compact === prefix) return true;
+  if (!compact.startsWith(`${prefix}｜`)) return true;
+  return Array.from(compact.slice(prefix.length + 1)).length < 4;
+}
+
+function diaryTitleOptions(post: CalendarPost, persona: CreatorPersona, seed: number): string[] {
+  const day = post.titleHint.replace(/\s/g, "").match(/求职第?(\d+)天/);
+  if (!day) return [];
+  const prefix = `求职第${day[1]}天`;
+  const room = TITLE_LIMIT - Array.from(prefix).length - 1;
+  const extras = [
+    post.titleHint.split("｜").slice(1).join("｜"),
+    ...post.materials.map((item) => item.polished || item.summary),
+  ];
+  const subs = diarySubtitles(persona, room, extras);
+  if (!subs.length) return [prefix];
+  const shift = subs.length ? seed % subs.length : 0;
+  const rotated = [...subs.slice(shift), ...subs.slice(0, shift)];
+  return rotated.slice(0, 5).map((phrase) => `${prefix}｜${phrase}`);
 }
 
 export function generateTitleCandidates(
@@ -66,42 +89,55 @@ export function generateTitleCandidates(
   seed = 0,
   selectedTitle?: string,
 ): string[] {
+  const diaryTitles = diaryTitleOptions(post, persona, seed);
   const baseSeed = hashSeed(`${post.id}:${post.titleHint}:${seed}`);
   const opener = pick(TITLE_OPENERS, baseSeed);
   const ending = pick(TITLE_ENDINGS, baseSeed >>> 3);
-  const core = titleLead(
+  const core = phraseWithin(
     post.titleHint.replace(/^第\d+周(生活切片：|取舍｜|｜)?/, "").replace(/^.*?｜/, ""),
     12,
   );
-  const anchor = titleLead(
-    persona.trustAnchors.find((item) => item.trim()) || "",
-    8,
-  );
-  const voiceBit = titleLead(persona.voice || "", 8);
-  const tag = titleLead((persona.noteTags[0] || "").replace(/^#/, ""), 6);
-  const background = titleLead(persona.background || "", 6);
-  const stageBit = titleLead(persona.stage || "", 8);
-  const audienceBit = titleLead(persona.audience || "", 8);
-  const fallbackTitles = [
-    clipTitle(post.titleHint),
-    anchor ? clipTitle(`${anchor}｜${core}`) : "",
-    voiceBit ? clipTitle(`${voiceBit}｜${core}`) : "",
-    background ? clipTitle(`${background}｜${core}`) : "",
-    tag ? clipTitle(`${tag}｜${core}`) : "",
-    stageBit ? clipTitle(`${stageBit}｜${core}`) : "",
-    audienceBit ? clipTitle(`写给${audienceBit}`) : "",
-    clipTitle(`${titleLead(opener, 6)}｜${core}`),
-    clipTitle(`${core}${titleLead(ending, 6)}`),
-  ];
+  const fallbackTitles = diaryTitles.length
+    ? diaryTitles
+    : [
+        clipTitle(post.titleHint),
+        core ? clipTitle(`${opener}｜${core}`) : "",
+        core ? clipTitle(`${core}，${ending}`) : "",
+        clipTitle(ending),
+      ];
 
-  // Deduplicate while preserving order; regenerate path should not pin.
   const unique = fallbackTitles.filter(
-    (t, i, arr) => t.trim() && arr.indexOf(t) === i,
+    (t, i, arr) => t.trim() && !isUnreadableTitle(t) && arr.indexOf(t) === i,
   );
+  const list = unique.length ? unique : fallbackTitles.filter((t) => t.trim()).slice(0, 5);
 
   const pinned = selectedTitle?.trim();
-  if (!pinned) return unique.slice(0, 5);
-  return [pinned, ...unique.filter((t) => t !== pinned)].slice(0, 5);
+  if (!pinned || isUnreadableTitle(pinned)) return list.slice(0, 5);
+  return [pinned, ...list.filter((t) => t !== pinned)].slice(0, 5);
+}
+
+export function readableTitleOptions(
+  post: CalendarPost,
+  persona: CreatorPersona,
+  saved: string[] | undefined,
+  savedIndex = 0,
+): { titles: string[]; titleIndex: number; replaced: boolean } {
+  const fresh = generateTitleCandidates(post, persona, 0);
+  const pool = saved?.length ? saved : fresh;
+  if (post.status === "published" || !pool.some(isUnreadableTitle)) {
+    const titleIndex = Math.min(Math.max(savedIndex, 0), Math.max(pool.length - 1, 0));
+    return { titles: pool, titleIndex, replaced: false };
+  }
+  const kept = pool.filter((title) => !isUnreadableTitle(title));
+  const titles = [...kept, ...fresh.filter((title) => !kept.includes(title))].slice(0, 5);
+  const selected = pool[savedIndex];
+  const titleIndex =
+    selected && titles.includes(selected) ? titles.indexOf(selected) : 0;
+  return {
+    titles: titles.length ? titles : fresh,
+    titleIndex,
+    replaced: true,
+  };
 }
 
 function materialBits(post: CalendarPost, extraNote: string): string[] {
