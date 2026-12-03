@@ -28,6 +28,8 @@ import {
   plannerHasContent,
   publishLivePlannerState,
   appendNextCalendarWeek,
+  applyWeekTopicPatches,
+  rewriteCollidingPlannedPosts,
   rebuildCalendarFromPersona,
   rollUnpublishedSchedule,
   assignPostCollection,
@@ -51,7 +53,9 @@ import { preserveInsightDeletions } from "@/lib/planner-sync";
 import { clearAllCoverImages, deleteCoverImage } from "@/lib/cover-persist";
 import { applyPending, proposeFromFeedback, undoLastSnapshot } from "@/lib/calibrate";
 import type { CreatorPersona } from "@/lib/persona";
-import { MAX_SAVED_PERSONAS, MAX_CUSTOM_PERSONAS, customPersonaCount, type PresetId } from "@/lib/persona";
+import { MAX_SAVED_PERSONAS, MAX_CUSTOM_PERSONAS, customPersonaCount, phaseForWeek, phaseLabel, type PresetId } from "@/lib/persona";
+import { generateWeekTopicsWithAi } from "@/lib/week-ai";
+import type { CalendarPost } from "@/lib/year-calendar";
 
 type StoreApi = {
   state: AppState;
@@ -103,6 +107,7 @@ type StoreApi = {
   pickSavedPersona: (id: string) => void;
   startBlankCustom: () => void;
   generateMoreWeek: () => void;
+  planningWeek: boolean;
   deletePost: (postId: string) => void;
   exportJson: () => string;
   importJson: (json: string, opts?: { force?: boolean }) => void;
@@ -112,6 +117,22 @@ type StoreApi = {
 
 const Ctx = createContext<StoreApi | null>(null);
 
+function noteBrief(post: CalendarPost) {
+  const chosen =
+    post.draft?.titles?.[post.draft.titleIndex] ||
+    post.draft?.titles?.find((title) => title.trim()) ||
+    post.titleHint;
+  const excerpt = (post.draft?.body || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  return {
+    title: chosen.trim().slice(0, 40),
+    excerpt,
+    status: post.status,
+  };
+}
+
 function newId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -120,6 +141,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // Render immediately with seed calendar so SSR/first paint never sticks on loading.
   const [state, setState] = useState<AppState>(() => createInitialState());
   const [hydrated, setHydrated] = useState(false);
+  const [planningWeek, setPlanningWeek] = useState(false);
+  const planningRef = useRef(false);
   const hydratedRef = useRef(false);
   const stateRef = useRef(state);
   hydratedRef.current = hydrated;
@@ -140,7 +163,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      setState(loadState());
+      setState(rewriteCollidingPlannedPosts(loadState()));
     } catch (err) {
       console.error("loadState failed, keeping seed calendar", err);
     } finally {
@@ -407,7 +430,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updatePersona = useCallback((persona: CreatorPersona) => {
-    setState((s) => updatePersonaFields(s, persona));
+    setState((s) => rewriteCollidingPlannedPosts(updatePersonaFields(s, persona)));
   }, []);
 
   const applyPersonaAndRebuild = useCallback((persona: CreatorPersona) => {
@@ -445,7 +468,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           return s;
         }
         savedId = result.id ?? null;
-        return result.state;
+        return rewriteCollidingPlannedPosts(result.state);
       });
       return savedId;
     },
@@ -495,7 +518,50 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const generateMoreWeek = useCallback(() => {
-    setState((s) => appendNextCalendarWeek(s));
+    if (planningRef.current) return;
+    planningRef.current = true;
+    setPlanningWeek(true);
+    const beforeIds = new Set(stateRef.current.posts.map((post) => post.id));
+    const next = appendNextCalendarWeek(stateRef.current);
+    const added = next.posts.filter((post) => !beforeIds.has(post.id));
+    flushLocal(next);
+    setState(next);
+    void flushPlannerCloud(next);
+    if (!added.length) {
+      planningRef.current = false;
+      setPlanningWeek(false);
+      return;
+    }
+    const originals = new Map(added.map((post) => [post.id, post.titleHint]));
+    const week = added[0]?.week ?? 1;
+    const phaseId = phaseForWeek(week, next.persona);
+    const phase = next.persona.phases.find((item) => item.id === phaseId);
+    const earlier = next.posts
+      .filter((post) => !originals.has(post.id))
+      .map((post) => noteBrief(post));
+    void generateWeekTopicsWithAi({
+      persona: next.persona,
+      posts: added,
+      earlier,
+      phaseLabel: phase?.label || phaseLabel(phaseId, next.persona),
+      phaseFocus: phase?.focus || "",
+    })
+      .then((topics) => {
+        setState((current) => {
+          const patched = applyWeekTopicPatches(current, topics, originals);
+          if (patched === current) return current;
+          flushLocal(patched);
+          void flushPlannerCloud(patched);
+          return patched;
+        });
+      })
+      .catch((err) => {
+        console.error("week topics", err);
+      })
+      .finally(() => {
+        planningRef.current = false;
+        setPlanningWeek(false);
+      });
   }, []);
 
   const deletePost = useCallback((postId: string) => {
@@ -563,6 +629,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       pickSavedPersona,
       startBlankCustom,
       generateMoreWeek,
+      planningWeek,
       deletePost,
       exportJson,
       importJson,
@@ -597,6 +664,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       pickSavedPersona,
       startBlankCustom,
       generateMoreWeek,
+      planningWeek,
       deletePost,
       exportJson,
       importJson,

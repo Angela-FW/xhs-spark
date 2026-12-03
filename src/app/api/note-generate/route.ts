@@ -25,6 +25,8 @@ type NoteGenerateBody = {
     audience?: string;
     background?: string;
     contentMix?: string;
+    trustAnchors?: string[];
+    noteTags?: string[];
   };
   extraNote?: string;
   previousBody?: string;
@@ -106,9 +108,17 @@ export async function POST(req: Request) {
   const age = Number(input.persona?.age) || 0;
   const gender = String(input.persona?.gender || "").trim().slice(0, 8);
   const stage = String(input.persona?.stage || "").trim().slice(0, 80);
-  const voice = String(input.persona?.voice || "").trim().slice(0, 120);
+  const voice = String(input.persona?.voice || "").trim().slice(0, 200);
   const audience = String(input.persona?.audience || "").trim().slice(0, 80);
   const background = String(input.persona?.background || "").trim().slice(0, 80);
+  const trustAnchors = (input.persona?.trustAnchors || [])
+    .map((item) => String(item).trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const noteTags = (input.persona?.noteTags || [])
+    .map((item) => String(item).trim())
+    .filter(Boolean)
+    .slice(0, 12);
   const extra = String(input.extraNote || "")
     .replace(/[ \t]+\n/g, "\n")
     .trim()
@@ -130,14 +140,40 @@ export async function POST(req: Request) {
       ].join("\n")
     : "";
 
+  const jobRhythm = contentMix === "job" || contentMix === "career";
+  const rhythm = preserveUserEdit
+    ? []
+    : jobRhythm
+      ? [
+          "节奏参考（只学换行和具体，不要抄情节，更不要用下面的情节替换用户事实或人设）：",
+          "又过了一周，投递还是这个节奏。",
+          "已读不回很常见，主动来的岗位匹配度也不高。",
+          "偶尔会闷一下，但当天该发的简历还是发完了。",
+          "",
+          "空档期没有空着。",
+          "把正在做的项目又推进了一版，把能写进简历的结果记下来。",
+          "",
+          "慢慢来，先把这件事做完整。",
+        ]
+      : [
+          "节奏参考（只学换行。情节必须来自人设、信任锚点和素材，不要改成求职）：",
+          "周末把一件具体的小事做完。",
+          "没有写成鸡汤，也没有换成另一套人设。",
+          "",
+          "细节就停在眼前能核对的物件和动作上。",
+        ];
+
   const system = [
     "你是小红书博主，用第一人称写能直接发的日记体正文。",
     "硬性规则：",
+    "0. 【人设设定】优先于范文。语气与边界、信任锚点、话题标签、读者、背景、阶段、内容方向必须遵守。人设没写过的职业、场景、物件不要写。",
     "1. 只输出正文，不要标题、不要话题标签、不要解释。",
     "2. 短句、频繁换行，一段一两句，段与段空一行。像自己打字，不像小作文。",
     preserveUserEdit
       ? "3. 【补充当下情况】里正文还没有的事实要补进去。已经出现过的不要重复写一遍。"
-      : "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：数字、天数、项目名、岗位地点、猎头、已读不回。项目要写清做什么、解决什么问题，不要改名，不要删，不要「点到为止」。",
+      : contentMix === "life"
+        ? "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：物件、场景、动作、数字。不要改名，不要删，不要换成求职情节。"
+        : "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：数字、天数、项目名、岗位地点、猎头、已读不回。项目要写清做什么、解决什么问题，不要改名，不要删，不要「点到为止」。",
     "4. 没有写过的经历、项目、对话、数量、时间不要编。素材少时就写眼前能核对的动作，不要用船、深海、被抛弃、海浪这类文学隐喻。",
     "5. 禁止空话：坚持不懈、不可思议、赋能、底层逻辑、一定要加油。规划黑话也不要：变量、节律、耗竭、复盘清单。",
     preserveUserEdit
@@ -152,22 +188,33 @@ export async function POST(req: Request) {
         ? "9. 【同合集已写内容】只用来避免和前文矛盾。不得因此改写用户已经写好的句子。"
         : "9. 若给了【同合集已写内容】：这是该合集的后续篇。口吻和已经发生的事实要接得上，不要把前面的场景再讲一遍，也不要推翻前面的说法。合集里没有、本篇素材也没有的新经历不要编。补充当下情况和灵感素材仍然优先。"
       : null,
-    preserveUserEdit
-      ? null
-      : "节奏参考（只学换行和具体，不要抄情节，更不要用下面的情节替换用户事实）：",
-    preserveUserEdit ? null : "又过了一周，投递还是这个节奏。",
-    preserveUserEdit ? null : "已读不回很常见，主动来的岗位匹配度也不高。",
-    preserveUserEdit ? null : "偶尔会闷一下，但当天该发的简历还是发完了。",
-    preserveUserEdit ? null : "",
-    preserveUserEdit ? null : "空档期没有空着。",
-    preserveUserEdit ? null : "把正在做的项目又推进了一版，把能写进简历的结果记下来。",
-    preserveUserEdit ? null : "",
-    preserveUserEdit ? null : "慢慢来，先把这件事做完整。",
+    ...rhythm,
   ]
     .filter((line): line is string => line !== null)
     .join("\n");
 
   const user = [
+    [
+      "【人设设定】写的时候必须像这个人：",
+      name ? `人设：${name}` : "",
+      age ? `年龄：${age}` : "",
+      gender ? `性别：${gender}` : "",
+      background ? `背景：${background}` : "",
+      stage ? `阶段：${stage}` : "",
+      voice ? `语气与边界：${voice}` : "",
+      audience ? `读者：${audience}` : "",
+      trustAnchors.length ? `信任锚点：${trustAnchors.join("；")}` : "",
+      noteTags.length ? `话题标签：${noteTags.join(" ")}` : "",
+      contentMix === "life"
+        ? "内容方向：生活记录。不要写成求职或面试。"
+        : contentMix === "career"
+          ? "内容方向：在职成长。"
+          : contentMix === "job"
+            ? "内容方向：求职重启。"
+            : "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
     extra
       ? `【必用事实·补充当下情况】必须全部写进正文，重新生成时也不得删减：\n${extra}`
       : "",
@@ -176,13 +223,6 @@ export async function POST(req: Request) {
       : "【必用事实·灵感素材】无",
     `标题：${title}`,
     angle ? `写作角度：${angle}` : "",
-    name ? `人设：${name}` : "",
-    age ? `年龄：${age}` : "",
-    gender ? `性别：${gender}` : "",
-    background ? `背景：${background}` : "",
-    stage ? `阶段：${stage}` : "",
-    voice ? `语气：${voice}` : "",
-    audience ? `读者：${audience}` : "",
     seriesBlock,
     previousBody
       ? preserveUserEdit

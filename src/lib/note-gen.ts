@@ -45,6 +45,21 @@ function pick<T>(list: T[], offset: number): T {
   return list[i];
 }
 
+const TITLE_LIMIT = 20;
+
+function clipTitle(input: string): string {
+  return Array.from(input.replace(/\s+/g, "").trim()).slice(0, TITLE_LIMIT).join("");
+}
+
+function titleLead(input: string, max: number): string {
+  const part =
+    input
+      .split(/[，。；、\n]/)
+      .map((item) => item.trim())
+      .find((item) => item.length >= 2) || input.trim();
+  return Array.from(part).slice(0, max).join("");
+}
+
 export function generateTitleCandidates(
   post: CalendarPost,
   persona: CreatorPersona,
@@ -53,35 +68,30 @@ export function generateTitleCandidates(
 ): string[] {
   const baseSeed = hashSeed(`${post.id}:${post.titleHint}:${seed}`);
   const opener = pick(TITLE_OPENERS, baseSeed);
-  const opener2 = pick(TITLE_OPENERS, baseSeed >>> 2);
   const ending = pick(TITLE_ENDINGS, baseSeed >>> 3);
-  const ending2 = pick(TITLE_ENDINGS, baseSeed >>> 5);
-  const hook0 = pick(post.hooks.length ? post.hooks : ["真实记录"], baseSeed >>> 1);
-  const hook1 = pick(
-    post.hooks.length > 1 ? post.hooks : ["可以落地"],
-    baseSeed >>> 4,
+  const core = titleLead(
+    post.titleHint.replace(/^第\d+周(生活切片：|取舍｜|｜)?/, "").replace(/^.*?｜/, ""),
+    12,
   );
-  const formatWord =
-    post.format === "tips" ? "干货" : post.format === "emotion" ? "真心话" : "记录";
-  const core = post.titleHint.replace(/^.*?｜/, "").slice(0, 18);
-  const ageBg = [persona.age ? `${persona.age}岁` : null, persona.background || null]
-    .filter(Boolean)
-    .join("");
-  const audienceHint =
-    persona.contentMix === "life"
-      ? "写给同样认真过日常的人"
-      : persona.contentMix === "career"
-        ? "写给同样在职场里找节奏的人"
-        : "写给同样在找工作的人";
-  const angleBit = (post.angle ?? "").slice(0, 16);
+  const anchor = titleLead(
+    persona.trustAnchors.find((item) => item.trim()) || "",
+    8,
+  );
+  const voiceBit = titleLead(persona.voice || "", 8);
+  const tag = titleLead((persona.noteTags[0] || "").replace(/^#/, ""), 6);
+  const background = titleLead(persona.background || "", 6);
+  const stageBit = titleLead(persona.stage || "", 8);
+  const audienceBit = titleLead(persona.audience || "", 8);
   const fallbackTitles = [
-    `${opener}｜${core || post.titleHint}`,
-    `${pillarLabel(post.pillar)}｜${hook0}`,
-    ageBg
-      ? `${ageBg}｜${opener2.slice(0, 8)}${angleBit ? `·${angleBit}` : ""}`
-      : `${persona.name}｜${opener2}·${angleBit}`,
-    `${formatWord}｜${hook1}·${ending}`,
-    `${audienceHint}｜${ending2}`,
+    clipTitle(post.titleHint),
+    anchor ? clipTitle(`${anchor}｜${core}`) : "",
+    voiceBit ? clipTitle(`${voiceBit}｜${core}`) : "",
+    background ? clipTitle(`${background}｜${core}`) : "",
+    tag ? clipTitle(`${tag}｜${core}`) : "",
+    stageBit ? clipTitle(`${stageBit}｜${core}`) : "",
+    audienceBit ? clipTitle(`写给${audienceBit}`) : "",
+    clipTitle(`${titleLead(opener, 6)}｜${core}`),
+    clipTitle(`${core}${titleLead(ending, 6)}`),
   ];
 
   // Deduplicate while preserving order; regenerate path should not pin.
@@ -305,7 +315,12 @@ function buildHook(title: string, post: CalendarPost, seed: number): string {
 
 function buildIdentity(post: CalendarPost, persona: CreatorPersona): string {
   if (post.trustAnchor) return endSentence(post.trustAnchor);
+  const voiceLead = persona.voice
+    .split(/[。\n]/)
+    .map((part) => part.trim())
+    .find((part) => part.length >= 2);
   const bits = [
+    voiceLead ? voiceLead.slice(0, 40) : null,
     persona.age ? `${persona.age}岁` : null,
     persona.background || null,
     humanStage(persona.stage),

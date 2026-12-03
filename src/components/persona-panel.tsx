@@ -90,15 +90,13 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
       const next = buildCustomPersona();
       setDraft(next);
       const id = savePersonaToListAndRebuild(next, next.name);
-      if (id) {
-        setSavedHint(`已保存「${next.name}」，并重算了未来四周的待写选题`);
-      }
+      if (id) onDone?.();
       return;
     }
     const next = buildFromFields();
     setDraft(next);
     applyPersonaAndRebuild(next);
-    setSavedHint("已保存，并重算了未来四周的待写选题");
+    onDone?.();
   }
 
   function onConfirmPending() {
@@ -459,6 +457,9 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
         </div>
         <div className="mt-4 space-y-2">
           <Label htmlFor="persona-voice">语气与边界</Label>
+          <p className="text-xs leading-5 text-[var(--ink-soft)]">
+            后面的待写笔记会按这里的原话排。你改了语气、锚点或标签，待写会跟着改；已发布笔记的调性也会写回这里。
+          </p>
           <Textarea
             id="persona-voice"
             value={fields.voice}

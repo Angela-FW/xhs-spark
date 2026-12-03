@@ -1468,6 +1468,47 @@ export function applyEditableFields(
   return ensurePersonaTopicSeeds(next);
 }
 
+function mergeUniqueLines(existing: string[], incoming: string[], max: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of [...existing, ...incoming]) {
+    const text = item.trim();
+    const key = text.replace(/^#/, "");
+    if (!text || seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Fold published tone and topics back into voice, anchors, and tags. */
+export function mergePersonaFromPublished(
+  persona: CreatorPersona,
+  learned: { voice?: string; trustAnchors?: string[]; noteTags?: string[] },
+): CreatorPersona {
+  const voice = (learned.voice || "").trim().slice(0, 200);
+  const trustAnchors = mergeUniqueLines(
+    persona.trustAnchors,
+    learned.trustAnchors || [],
+    8,
+  );
+  const noteTags = mergeUniqueLines(
+    persona.noteTags,
+    (learned.noteTags || []).map((tag) => {
+      const text = tag.trim();
+      return text.startsWith("#") ? text : `#${text}`;
+    }),
+    12,
+  );
+  return ensurePersonaTopicSeeds({
+    ...clonePersona(persona),
+    voice: voice || persona.voice,
+    trustAnchors: trustAnchors.length ? trustAnchors : persona.trustAnchors,
+    noteTags: noteTags.length ? noteTags : persona.noteTags,
+  });
+}
+
 /** True when every pillar seed list is empty. */
 export function topicSeedsAreEmpty(
   seeds: Record<PillarId, TopicSeed[]>,

@@ -8,6 +8,9 @@ import {
   addDays,
   assignWeekMondays,
   buildWeekPosts,
+  coveredThemesFromPosts,
+  themeCollides,
+  themeKey,
   buildYearCalendar,
   mondayOfContainingWeek,
   mondayOnOrAfter,
@@ -889,6 +892,10 @@ export function rebuildFullCalendarFromPersona(
         status === "published" || status === "drafted"
           ? prev.pillar
           : post.pillar,
+      lane:
+        status === "published" || status === "drafted"
+          ? prev.lane
+          : post.lane,
       draft: keepDraft ? prev.draft : post.draft,
       collectionId: prev.collectionId,
       collectionSetAt: prev.collectionSetAt,
@@ -960,7 +967,10 @@ export function rebuildCalendarFromPersona(
     });
   }
 
-  const usedTitles = new Set(locked.map((post) => post.titleHint));
+  const usedTitles = new Set(
+    locked.flatMap((post) => [post.titleHint, ...(post.draft?.titles ?? [])]),
+  );
+  const usedThemes = coveredThemesFromPosts(locked);
 
   const maxWeek = locked.reduce((max, post) => Math.max(max, post.week), 0);
   const nextWeek = maxWeek + 1;
@@ -984,6 +994,8 @@ export function rebuildCalendarFromPersona(
     weekStart: nextWeekStart,
     persona: p,
     usedTitles,
+    usedThemes,
+    earlierPosts: locked,
   });
 
   const posts = [...locked, ...built.posts].sort(
@@ -1028,13 +1040,67 @@ export function rebuildCalendarFromPersona(
   });
 }
 
+/** Planned notes follow this persona's own columns. Drafts stay. */
+export function rewriteCollidingPlannedPosts(state: AppState): AppState {
+  const persona = ensurePersonaTopicSeeds(state.persona);
+  const ordered = [...state.posts].sort(
+    (a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek,
+  );
+  const history: CalendarPost[] = [];
+  const replacements = new Map<string, CalendarPost>();
+
+  for (const post of ordered) {
+    const locked =
+      post.status !== "planned" || postDraftHasUserInputs(post.draft);
+    if (locked) {
+      history.push(post);
+      continue;
+    }
+    const built = buildWeekPosts({
+      week: post.week,
+      weekStart: post.weekStart,
+      persona,
+      earlierPosts: history,
+      count: 1,
+    });
+    const fresh = built.posts[0];
+    if (!fresh) {
+      history.push(post);
+      continue;
+    }
+    const next = {
+      ...post,
+      pillar: fresh.pillar,
+      lane: fresh.lane,
+      titleHint: fresh.titleHint,
+      angle: fresh.angle,
+      hooks: fresh.hooks,
+      format: fresh.format,
+      trustAnchor: fresh.trustAnchor,
+    };
+    if (
+      next.titleHint !== post.titleHint ||
+      next.lane !== post.lane ||
+      next.angle !== post.angle
+    ) {
+      replacements.set(post.id, next);
+    }
+    history.push(next);
+  }
+
+  if (!replacements.size) return state;
+  return {
+    ...state,
+    persona,
+    posts: state.posts.map((post) => replacements.get(post.id) ?? post),
+  };
+}
+
 /** Append one more future week of planned posts after the current frontier. */
 export function appendNextCalendarWeek(state: AppState): AppState {
+  state = rewriteCollidingPlannedPosts(state);
   const p = ensurePersonaTopicSeeds(state.persona);
-  const maxWeek = state.posts.reduce(
-    (max, post) => Math.max(max, post.week),
-    0,
-  );
+  const maxWeek = state.posts.reduce((max, post) => Math.max(max, post.week), 0);
   const nextWeek = maxWeek + 1;
   const todayMonday = mondayOfContainingWeek(todayLocal());
 
@@ -1049,12 +1115,20 @@ export function appendNextCalendarWeek(state: AppState): AppState {
     nextWeekStart = after >= todayMonday ? after : todayMonday;
   }
 
-  const usedTitles = new Set(state.posts.map((post) => post.titleHint));
+  const usedTitles = new Set(
+    state.posts.flatMap((post) => [
+      post.titleHint,
+      ...(post.draft?.titles ?? []),
+    ]),
+  );
+  const usedThemes = coveredThemesFromPosts(state.posts);
   const built = buildWeekPosts({
     week: nextWeek,
     weekStart: nextWeekStart,
     persona: p,
     usedTitles,
+    usedThemes,
+    earlierPosts: state.posts,
   });
 
   const posts = [...state.posts, ...built.posts].sort(
@@ -1082,6 +1156,44 @@ export function updatePersonaFields(
     ...state,
     persona: ensurePersonaTopicSeeds(persona),
   };
+}
+
+function clipTopicTitle(input: string): string {
+  return Array.from(input.trim()).slice(0, 20).join("");
+}
+
+/** Replace a freshly planned week when the model offers a non-repeating continuation. */
+export function applyWeekTopicPatches(
+  state: AppState,
+  patches: { id: string; titleHint: string; angle: string }[],
+  originals: Map<string, string>,
+): AppState {
+  const covered = coveredThemesFromPosts(
+    state.posts.filter((post) => !originals.has(post.id)),
+  );
+  let changed = false;
+  const posts = state.posts.map((post) => {
+    const original = originals.get(post.id);
+    if (!original || post.status !== "planned" || post.titleHint !== original) {
+      return post;
+    }
+    const hit = patches.find((item) => item.id === post.id);
+    const titleHint = clipTopicTitle(hit?.titleHint || "");
+    const angle = (hit?.angle || "").trim().slice(0, 180);
+    if (!titleHint || !angle) return post;
+    const day = /求职第(\d+)天/.exec(post.titleHint);
+    const nextDay = /求职第(\d+)天/.exec(titleHint);
+    if (day && (!nextDay || day[1] !== nextDay[1])) return post;
+    if (post.lane && titleHint && !titleHint.includes(post.lane) && post.lane === "求职日记" && !nextDay) {
+      return post;
+    }
+    if (themeCollides(covered, titleHint)) return post;
+    const key = themeKey(titleHint);
+    if (key.length >= 2) covered.add(key);
+    changed = true;
+    return { ...post, titleHint, angle };
+  });
+  return changed ? { ...state, posts } : state;
 }
 
 /** Save / update current persona into the active workspace (or create one). */
@@ -1556,15 +1668,19 @@ function addPlaceholdersForWeek(
   const start = state.calendarStart || defaultCalendarStart();
   const weekStart = weekStartForWeek(start, week);
   const usedTitles = new Set([
-    ...state.posts.map((p) => p.titleHint),
+    ...state.posts.flatMap((p) => [p.titleHint, ...(p.draft?.titles ?? [])]),
     ...extraUsedTitles,
   ]);
+  const usedThemes = coveredThemesFromPosts(state.posts);
   const existingIds = new Set(state.posts.map((p) => p.id));
   const built = buildWeekPosts({
     week,
     weekStart,
     persona: ensurePersonaTopicSeeds(state.persona),
     usedTitles,
+    usedThemes,
+    earlierPosts: state.posts,
+    count: need,
   });
   const fills = built.posts.slice(0, need).map((p, i) => ({
     ...p,

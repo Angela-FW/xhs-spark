@@ -18,6 +18,7 @@ import {
 } from "@/lib/note-gen";
 import { earlierNotesInCollection } from "@/lib/collection-series";
 import { generateNoteBodyForPost } from "@/lib/note-ai";
+import { reflectPersonaFromNotes } from "@/lib/persona-reflect";
 import {
   generateCoverImage,
 } from "@/lib/cover-image";
@@ -118,7 +119,7 @@ export function GeneratePanel({
   onClose?: () => void;
   onOpenPost?: (postId: string) => void;
 }) {
-  const { state, setPostStatus, saveDraft } = useAppStore();
+  const { state, setPostStatus, saveDraft, updatePersona } = useAppStore();
   const { requireAuth, user } = useAuth();
   const lookupId = postId ?? state.selectedPostId;
   const post =
@@ -1259,6 +1260,13 @@ export function GeneratePanel({
         });
           const published = setPostStatus(post.id, "published");
           void flushPlannerCloud(published);
+          void reflectPersonaFromNotes(published.persona, published.posts)
+            .then((nextPersona) => {
+              if (nextPersona) updatePersona(nextPersona);
+            })
+            .catch((err) => {
+              console.error("persona reflect", err);
+            });
           if (coverBlobRef.current) void rememberCover(post.id, resultUrl ?? "");
           setConfirmPublish(false);
         }}

@@ -11,6 +11,13 @@ import {
   type PillarId,
   type TopicSeed,
 } from "./persona";
+import {
+  calendarOrigin,
+  laneOfPost,
+  nextLane,
+  plannerFor,
+  topicForLane,
+} from "./persona-planners";
 
 export type PostStatus = "planned" | "drafted" | "published";
 
@@ -64,6 +71,8 @@ export type CalendarPost = {
   /** Real local YYYY-MM-DD when marked published; frozen thereafter. */
   publishedAt?: string;
   format: "story" | "tips" | "emotion";
+  /** This persona's own column, such as 求职日记 or 小日常. */
+  lane?: string;
   /** One Xiaohongshu-style collection. Empty means the note is not in a collection. */
   collectionId?: string;
   /** When the user last chose or cleared `collectionId`; newer wins on sync. */
@@ -240,10 +249,56 @@ export function isCalendarStartInPast(
   return start.getTime() < t.getTime();
 }
 
+/** Collapse week prefixes and “开场/复盘/取舍” wrappers so the same题材 counts once. */
+export function themeKey(raw: string): string {
+  let text = raw.trim();
+  text = text.replace(/第\d+周(生活切片：|取舍｜|｜)?/g, "");
+  text = text.replace(/（不重复纪录[^）]*）/g, "");
+  text = text.replace(/（v\d+）/g, "");
+  text = text.replace(/^.*?的开场：/, "");
+  text = text.replace(/^复盘：/, "");
+  text = text.replace(/^关于「([^」]+)」.*$/, "$1");
+  text = text.replace(/[｜|·\s]/g, "");
+  return Array.from(text).slice(0, 32).join("");
+}
+
+export function coveredThemesFromPosts(
+  posts: Array<Pick<CalendarPost, "titleHint" | "draft">>,
+): Set<string> {
+  const used = new Set<string>();
+  for (const post of posts) {
+    const texts = [post.titleHint, ...(post.draft?.titles ?? [])];
+    for (const text of texts) {
+      const key = themeKey(text);
+      if (key.length >= 2) used.add(key);
+    }
+  }
+  return used;
+}
+
+export function themeCollides(usedThemes: Set<string>, title: string): boolean {
+  const key = themeKey(title);
+  return key.length >= 2 && usedThemes.has(key);
+}
+
+function readableTopicTitle(title: string): string {
+  return title
+    .replace(/^.*?的开场：/, "")
+    .replace(/^复盘：/, "")
+    .replace(/^关于「([^」]+)」.*$/, "$1")
+    .trim();
+}
+
+function rememberTheme(usedThemes: Set<string>, title: string) {
+  const key = themeKey(title);
+  if (key.length >= 2) usedThemes.add(key);
+}
+
 function takeTopic(
   pillar: PillarId,
   seeds: Record<PillarId, TopicSeed[]>,
   used: Set<string>,
+  usedThemes: Set<string>,
   cursor: Record<PillarId, number>,
   week: number,
   indexInWeek: number,
@@ -256,17 +311,26 @@ function takeTopic(
       const idx = cursor[pillar] % list.length;
       cursor[pillar] += 1;
       const topic = list[idx];
-      if (!used.has(topic.title)) {
+      if (!used.has(topic.title) && !themeCollides(usedThemes, topic.title)) {
         used.add(topic.title);
+        rememberTheme(usedThemes, topic.title);
         return {
           ...topic,
+          title: readableTopicTitle(topic.title),
           hooks: [...topic.hooks] as [string, string],
         };
       }
       guard += 1;
     }
   }
-  return synthesizeTopic(pillar, week, indexInWeek, used, persona);
+  return synthesizeTopic(
+    pillar,
+    week,
+    indexInWeek,
+    used,
+    usedThemes,
+    persona,
+  );
 }
 
 const LIFE_NOMINALS = [
@@ -335,11 +399,16 @@ const JOB_NOMINALS: Record<Exclude<PillarId, "life">, string[]> = {
   choice: ["offer四维", "试岗观察", "谈薪底线", "前30天", "可退出条件"],
 };
 
+function clipChars(input: string, max: number): string {
+  return Array.from(input.trim()).slice(0, max).join("");
+}
+
 function synthesizeTopic(
   pillar: PillarId,
   week: number,
   indexInWeek: number,
   used: Set<string>,
+  usedThemes: Set<string>,
   persona?: CreatorPersona,
 ): TopicSeed {
   const useCreatorDomain =
@@ -349,27 +418,59 @@ function synthesizeTopic(
     : pillar === "life"
       ? LIFE_NOMINALS
       : JOB_NOMINALS[pillar as Exclude<PillarId, "life">];
-  const nominal = pool[(week * 3 + indexInWeek) % pool.length];
-  let title = useCreatorDomain
-    ? pillar === "life" || pillar === "restart"
-      ? `第${week}周｜${nominal}`
-      : `第${week}周取舍｜${nominal}`
-    : pillar === "life"
-      ? `第${week}周生活切片：${nominal}`
-      : `第${week}周｜${nominal}（不重复纪录 ${week}-${indexInWeek + 1}）`;
+  const start = pool.length ? (week * 3 + indexInWeek) % pool.length : 0;
+  let nominal = "";
+  for (let i = 0; i < pool.length; i++) {
+    const candidate = pool[(start + i) % pool.length];
+    if (!themeCollides(usedThemes, candidate)) {
+      nominal = candidate;
+      break;
+    }
+  }
+  if (!nominal && persona) {
+    const extras = [
+      ...persona.trustAnchors,
+      ...persona.noteTags.map((tag) => tag.replace(/^#/, "")),
+      persona.stage,
+      persona.background,
+      persona.audience,
+    ];
+    for (const extra of extras) {
+      const bit = extra.trim();
+      if (bit && !themeCollides(usedThemes, bit)) {
+        nominal = clipChars(bit, 12);
+        break;
+      }
+    }
+  }
+  if (!nominal) nominal = `新观察${week}-${indexInWeek + 1}`;
+
+  let title = clipChars(nominal, 20);
   let n = 2;
-  while (used.has(title)) {
-    title = `${title.replace(/（.*）$/, "")}（v${n}）`;
+  while ((used.has(title) || themeCollides(usedThemes, title)) && n < 10) {
+    const suffix = String(n);
+    title = `${clipChars(nominal, 20 - suffix.length)}${suffix}`;
     n += 1;
   }
   used.add(title);
+  rememberTheme(usedThemes, title);
+
+  const voiceLead = persona?.voice
+    ?.split(/[。\n]/)
+    .map((part) => part.trim())
+    .find((part) => part.length >= 2);
+  const phaseFocus = persona?.phases.find((phase) =>
+    phase.id === phaseForWeek(week, persona),
+  )?.focus;
+  const angleParts = [
+    phaseFocus ? `这一阶段：${phaseFocus}` : "",
+    `写「${nominal}」，接已有笔记往下写，不重复已经用过的题材`,
+    voiceLead ? `口气：${clipChars(voiceLead, 36)}` : "",
+  ].filter(Boolean);
+
   return {
     title,
-    angle: useCreatorDomain
-      ? `围绕「${nominal}」写出可执行的一周动作，贴合「${persona?.name || "创作者"}」人设`
-      : pillar === "life"
-        ? `用「${nominal}」这一件具体事丰满人物形象，轻连主线但不抢戏`
-        : `围绕「${nominal}」给出当周可执行动作与一句信任锚点`,
+    angle: angleParts.join("。"),
     format:
       useCreatorDomain || pillar === "life"
         ? week % 3 === 0
@@ -378,7 +479,7 @@ function synthesizeTopic(
         : week % 2 === 0
           ? "tips"
           : "story",
-    hooks: [nominal, `W${week}`],
+    hooks: [clipChars(nominal, 8), `W${week}`],
   };
 }
 
@@ -450,7 +551,10 @@ export function buildWeekPosts(options: {
   weekStart: string;
   persona?: CreatorPersona;
   usedTitles?: Set<string>;
+  usedThemes?: Set<string>;
   cursor?: Record<PillarId, number>;
+  earlierPosts?: CalendarPost[];
+  count?: number;
 }): { week: WeekPlan; posts: CalendarPost[] } {
   const ready = options.persona
     ? ensurePersonaTopicSeeds(options.persona)
@@ -458,16 +562,18 @@ export function buildWeekPosts(options: {
   const week = options.week;
   const weekStart = options.weekStart;
   const usedTitles = options.usedTitles ?? new Set<string>();
+  const usedThemes = new Set(options.usedThemes ?? []);
+  for (const title of usedTitles) rememberTheme(usedThemes, title);
   const cursor =
     options.cursor ??
     ({
-      restart: week * 2,
-      "age-edu": week * 2,
-      resume: week * 2,
-      interview: week * 2,
-      rejection: week * 2,
-      choice: week * 2,
-      life: week * 2,
+      restart: 0,
+      "age-edu": 0,
+      resume: 0,
+      interview: 0,
+      rejection: 0,
+      choice: 0,
+      life: 0,
     } as Record<PillarId, number>);
   const seeds = ready?.topicSeeds;
   const mix = ready?.contentMix ?? "job";
@@ -476,14 +582,67 @@ export function buildWeekPosts(options: {
     : ["我只写这一周真实发生的动作"];
   const hookTag = ready ? personaHookTag(ready) : "创作者";
   const phase = phaseForWeek(week, ready);
-  const postsPerWeek = defaultPostsPerWeek(week);
+  const postsPerWeek = options.count ?? defaultPostsPerWeek(week);
   const weekPosts: CalendarPost[] = [];
+  const planner = ready ? plannerFor(ready) : undefined;
+
+  if (planner && ready) {
+    const origin = calendarOrigin(options.earlierPosts ?? [], weekStart);
+    const history = [...(options.earlierPosts ?? [])];
+    for (let i = 0; i < postsPerWeek; i++) {
+      const lane = nextLane(planner, history);
+      const earlierInLane = history.filter(
+        (post) => laneOfPost(post, planner) === lane.label,
+      );
+      const topic = topicForLane(lane, {
+        persona: ready,
+        week,
+        weekStart,
+        origin,
+        earlier: history,
+        earlierInLane,
+      });
+      const phaseFocus = ready.phases.find((item) => item.id === phase)?.focus;
+      const angle = phaseFocus
+        ? `${topic.angle}阶段要求：${phaseFocus}`
+        : topic.angle;
+      const created: CalendarPost = {
+        id: `w${week}-p${i + 1}`,
+        week,
+        weekStart,
+        indexInWeek: i,
+        phase,
+        pillar: lane.pillar,
+        lane: lane.label,
+        titleHint: topic.title,
+        angle,
+        hooks: [lane.label, topic.title.slice(0, 12)],
+        trustAnchor: trustAnchors[(week + i) % trustAnchors.length],
+        materials: [],
+        status: "planned",
+        format: lane.format,
+      };
+      history.push(created);
+      weekPosts.push(created);
+      usedTitles.add(created.titleHint);
+      rememberTheme(usedThemes, created.titleHint);
+    }
+    return {
+      week: { week, weekStart, phase, postsPerWeek, posts: weekPosts },
+      posts: weekPosts,
+    };
+  }
 
   for (let i = 0; i < postsPerWeek; i++) {
     const pillar = pillarForSlot(phase, week, i, postsPerWeek, mix);
-    const topic = seeds
-      ? takeTopic(pillar, seeds, usedTitles, cursor, week, i, ready)
-      : synthesizeTopic(pillar, week, i, usedTitles, ready);
+    const picked = seeds
+      ? takeTopic(pillar, seeds, usedTitles, usedThemes, cursor, week, i, ready)
+      : synthesizeTopic(pillar, week, i, usedTitles, usedThemes, ready);
+    const phaseFocus = ready?.phases.find((item) => item.id === phase)?.focus;
+    const topic =
+      phaseFocus && !picked.angle.includes(phaseFocus)
+        ? { ...picked, angle: `${picked.angle}（阶段：${phaseFocus}）` }
+        : picked;
     const trustAnchor =
       pillar === "life" || (phase === 1 && topic.format === "story")
         ? undefined
@@ -546,6 +705,7 @@ export function buildYearCalendar(
       persona: ready,
       usedTitles,
       cursor,
+      earlierPosts: posts,
     });
     weeks.push(built.week);
     posts.push(...built.posts);

@@ -2,6 +2,7 @@
 
 import { withAuthHeaders } from "@/lib/auth-fetch";
 import type { CreatorPersona } from "@/lib/persona";
+import { plannerFor } from "@/lib/persona-planners";
 import type { CalendarPost } from "@/lib/year-calendar";
 
 export type WeekTopicPatch = {
@@ -10,31 +11,48 @@ export type WeekTopicPatch = {
   angle: string;
 };
 
-/** Use Cloudflare text model to rewrite next-week topic titles/angles. */
-export async function generateWeekTopicsWithAi(
-  persona: CreatorPersona,
-  posts: CalendarPost[],
-  usedTitles: string[],
-): Promise<WeekTopicPatch[]> {
+export type EarlierNoteBrief = {
+  title: string;
+  excerpt: string;
+  status: string;
+};
+
+/** Ask the text model for the next week's titles, continuing this persona's notes. */
+export async function generateWeekTopicsWithAi(input: {
+  persona: CreatorPersona;
+  posts: CalendarPost[];
+  earlier: EarlierNoteBrief[];
+  phaseLabel: string;
+  phaseFocus: string;
+}): Promise<WeekTopicPatch[]> {
   const res = await fetch("/api/week-topics", {
     method: "POST",
     headers: await withAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       persona: {
-        name: persona.name,
-        age: persona.age,
-        stage: persona.stage,
-        voice: persona.voice,
-        audience: persona.audience,
-        background: persona.background,
+        name: input.persona.name,
+        age: input.persona.age,
+        gender: input.persona.gender,
+        stage: input.persona.stage,
+        voice: input.persona.voice,
+        audience: input.persona.audience,
+        background: input.persona.background,
+        contentMix: input.persona.contentMix,
+        trustAnchors: input.persona.trustAnchors.slice(0, 8),
+        noteTags: input.persona.noteTags.slice(0, 12),
       },
-      posts: posts.map((p) => ({
-        id: p.id,
-        pillar: p.pillar,
-        format: p.format,
-        phase: p.phase,
+      phaseLabel: input.phaseLabel,
+      phaseFocus: input.phaseFocus,
+      planningPrompt: plannerFor(input.persona).prompt,
+      earlier: input.earlier.slice(0, 12),
+      posts: input.posts.map((post) => ({
+        id: post.id,
+        pillar: post.pillar,
+        format: post.format,
+        phase: post.phase,
+        lane: post.lane,
       })),
-      usedTitles,
+      usedTitles: input.earlier.map((note) => note.title).filter(Boolean),
     }),
   });
 
@@ -47,5 +65,5 @@ export async function generateWeekTopicsWithAi(
     throw new Error(data?.error || `选题生成失败（${res.status}）`);
   }
 
-  return data.topics.filter((t) => t.id && t.titleHint && t.angle);
+  return data.topics.filter((topic) => topic.id && topic.titleHint && topic.angle);
 }

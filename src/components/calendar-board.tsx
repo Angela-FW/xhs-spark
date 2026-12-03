@@ -91,7 +91,8 @@ export function CalendarBoard({
 }: {
   onOpenGenerate: (postId: string) => void;
 }) {
-  const { state, setSelectedPostId, generateMoreWeek, deletePost } = useAppStore();
+  const { state, setSelectedPostId, generateMoreWeek, planningWeek, deletePost } =
+    useAppStore();
   const collectionName = new Map(
     (state.collections ?? []).map((collection) => [collection.id, collection.name]),
   );
@@ -185,14 +186,16 @@ export function CalendarBoard({
                 className="min-w-0 flex-1 text-left"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--coral)]">
-                  <span>{pillarLabel(post.pillar)}</span>
-                  <span className="text-[var(--ink-soft)]">
-                    {post.format === "tips"
-                      ? "干货"
-                      : post.format === "emotion"
-                        ? "情绪"
-                        : "故事"}
-                  </span>
+                  <span>{post.lane || pillarLabel(post.pillar)}</span>
+                  {post.lane ? null : (
+                    <span className="text-[var(--ink-soft)]">
+                      {post.format === "tips"
+                        ? "干货"
+                        : post.format === "emotion"
+                          ? "情绪"
+                          : "故事"}
+                    </span>
+                  )}
                   <span className="text-[var(--ink-soft)]">{statusLabel(post)}</span>
                 </div>
                 <p className="mt-1 text-sm font-medium text-[var(--ink)]">
@@ -254,8 +257,13 @@ export function CalendarBoard({
         </ul>
         {showGenerateMore ? (
           <div className="mt-4 flex justify-center">
-            <Button type="button" variant="outline" onClick={() => generateMoreWeek()}>
-              生成下一周
+            <Button
+              type="button"
+              variant="outline"
+              disabled={planningWeek}
+              onClick={() => generateMoreWeek()}
+            >
+              {planningWeek ? "正在按人设排下一周…" : "生成下一周"}
             </Button>
           </div>
         ) : null}
@@ -372,23 +380,38 @@ export function CalendarBoard({
           ))}
           {nextPost && visibleOpenWeeks.length === 0 ? (
             <div className="flex justify-center">
-              <Button type="button" variant="outline" onClick={() => generateMoreWeek()}>
-                生成下一周
+              <Button
+                type="button"
+                variant="outline"
+                disabled={planningWeek}
+                onClick={() => generateMoreWeek()}
+              >
+                {planningWeek ? "正在按人设排下一周…" : "生成下一周"}
               </Button>
             </div>
           ) : null}
         </section>
       ) : publishedCount > 0 ? (
         <div className="flex justify-center">
-          <Button type="button" variant="outline" onClick={() => generateMoreWeek()}>
-            生成下一周
+          <Button
+            type="button"
+            variant="outline"
+            disabled={planningWeek}
+            onClick={() => generateMoreWeek()}
+          >
+            {planningWeek ? "正在按人设排下一周…" : "生成下一周"}
           </Button>
         </div>
       ) : (
         <div className="flex flex-col items-center gap-3">
           <p className="text-sm text-[var(--ink-soft)]">还没有周计划</p>
-          <Button type="button" variant="outline" onClick={() => generateMoreWeek()}>
-            生成下一周
+          <Button
+            type="button"
+            variant="outline"
+            disabled={planningWeek}
+            onClick={() => generateMoreWeek()}
+          >
+            {planningWeek ? "正在按人设排下一周…" : "生成下一周"}
           </Button>
         </div>
       )}

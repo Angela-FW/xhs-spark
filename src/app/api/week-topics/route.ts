@@ -13,20 +13,39 @@ type TopicIn = {
   pillar?: string;
   format?: string;
   phase?: number;
+  lane?: string;
+};
+
+type EarlierIn = {
+  title?: string;
+  excerpt?: string;
+  status?: string;
 };
 
 type Body = {
   persona?: {
     name?: string;
     age?: number;
+    gender?: string;
     stage?: string;
     voice?: string;
     audience?: string;
     background?: string;
+    contentMix?: string;
+    trustAnchors?: string[];
+    noteTags?: string[];
   };
+  phaseLabel?: string;
+  phaseFocus?: string;
+  planningPrompt?: string;
+  earlier?: EarlierIn[];
   posts?: TopicIn[];
   usedTitles?: string[];
 };
+
+function clipChars(input: string, max: number): string {
+  return Array.from(input.trim()).slice(0, max).join("");
+}
 
 function extractJsonArray(text: string): unknown {
   const trimmed = text.trim();
@@ -67,33 +86,64 @@ export async function POST(req: Request) {
     .filter(Boolean)
     .slice(0, 40);
   const persona = input.persona || {};
-
+  const anchors = (persona.trustAnchors || [])
+    .map((item) => String(item).trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const tags = (persona.noteTags || [])
+    .map((item) => String(item).trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  const earlier = (input.earlier || [])
+    .slice(0, 12)
+    .map((note) => ({
+      title: String(note.title || "").trim().slice(0, 40),
+      excerpt: String(note.excerpt || "").trim().slice(0, 180),
+      status: String(note.status || "").trim(),
+    }))
+    .filter((note) => note.title);
+  const planningPrompt = String(input.planningPrompt || "").trim().slice(0, 1200);
   const system = [
-    "你是小红书内容策划助手。",
-    "根据创作者人设，为「未来最近一周」每条待写笔记生成选题。",
+    planningPrompt ||
+      "你是小红书图文策划。根据这个人设自己的栏目往下写，不要套用另一个人设的栏目。",
     "硬性规则：",
     "1. 只输出 JSON 数组，不要 markdown，不要解释。",
     '2. 每项格式：{"id":"...","titleHint":"...","angle":"..."}',
-    "3. titleHint：中文标题灵感，16～28 字，像真人会点开的小红书标题，可含｜。",
-    "4. angle：一句具体写作角度，20～40 字，口语、可执行，不要空话。",
-    "5. 标题之间不要重复，也不要和「已用标题」撞车。",
-    "6. 贴合人设年龄/背景/阶段；求职与生活可穿插，但要像同一个人写的。",
+    "3. titleHint 最多 20 个字。求职日记必须保留「求职第N天」，N与待生成条目里给出的天数一致。",
+    "4. 每条只推进它自己的栏目。求职日记写新的天数进度，小日常写新的生活小事，干货写还没教过的方法，重启笔记写更后面的一程。",
+    "5. 已经出现过的天数、方法、日常场面、重启阶段不要再写一遍。",
+    "6. 只用上面这个人设提示词里的栏目。",
   ].join("\n");
 
   const user = [
     `人设名：${persona.name || "创作者"}`,
     persona.age ? `年龄：${persona.age}` : "",
+    persona.gender ? `性别：${persona.gender}` : "",
     persona.background ? `背景：${persona.background}` : "",
     persona.stage ? `阶段：${persona.stage}` : "",
-    persona.voice ? `语气：${String(persona.voice).slice(0, 120)}` : "",
+    persona.voice ? `语气与边界：${String(persona.voice).slice(0, 200)}` : "",
     persona.audience ? `读者：${persona.audience}` : "",
-    usedTitles.length
-      ? `已用标题（勿重复）：${usedTitles.join(" ｜ ")}`
-      : "已用标题：无",
+    anchors.length ? `信任锚点：${anchors.join("；")}` : "",
+    tags.length ? `话题标签：${tags.join(" ")}` : "",
+    input.phaseLabel || input.phaseFocus
+      ? `当前爆款阶段：${input.phaseLabel || ""}。${input.phaseFocus || ""}`
+      : "",
+    earlier.length
+      ? `已经生成或发布的笔记（按此往下写，禁止换个说法重复）：\n${earlier
+          .map((note, index) => {
+            const lines = [
+              `${index + 1}. ${note.status === "published" ? "已发布" : "已写"}《${note.title}》`,
+            ];
+            if (note.excerpt) lines.push(note.excerpt);
+            return lines.join("\n");
+          })
+          .join("\n")}`
+      : "还没有已写笔记。按人设和爆款阶段写出这一周的开篇，彼此也不要撞题材。",
+    usedTitles.length ? `已用标题：${usedTitles.join(" ｜ ")}` : "",
     "待生成条目：",
     ...posts.map(
       (p, i) =>
-        `${i + 1}. id=${p.id}; pillar=${p.pillar || ""}; format=${p.format || "story"}; phase=${p.phase ?? ""}`,
+        `${i + 1}. id=${p.id}; 栏目=${p.lane || ""}; format=${p.format || "story"}; phase=${p.phase ?? ""}`,
     ),
     `请输出长度为 ${posts.length} 的 JSON 数组，id 必须与上面一致。`,
   ]
@@ -129,9 +179,7 @@ export async function POST(req: Request) {
         angle?: string;
       };
       const topicId = String(row.id || "").trim();
-      const titleHint = String(row.titleHint || row.title || "")
-        .trim()
-        .slice(0, 40);
+      const titleHint = clipChars(String(row.titleHint || row.title || ""), 20);
       const angle = String(row.angle || "")
         .trim()
         .slice(0, 80);
