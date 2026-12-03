@@ -4,6 +4,7 @@ import {
   hasCfTextCreds,
   runCfText,
 } from "@/lib/cf-text";
+import { clipPrompt, userPersonaPrompt } from "@/lib/persona-brief";
 import { requireUserForAi } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
@@ -14,6 +15,7 @@ type TopicIn = {
   format?: string;
   phase?: number;
   lane?: string;
+  titleHint?: string;
 };
 
 type EarlierIn = {
@@ -89,7 +91,7 @@ export async function POST(req: Request) {
   const anchors = (persona.trustAnchors || [])
     .map((item) => String(item).trim())
     .filter(Boolean)
-    .slice(0, 8);
+    .slice(0, 12);
   const tags = (persona.noteTags || [])
     .map((item) => String(item).trim())
     .filter(Boolean)
@@ -102,29 +104,38 @@ export async function POST(req: Request) {
       status: String(note.status || "").trim(),
     }))
     .filter((note) => note.title);
-  const planningPrompt = String(input.planningPrompt || "").trim().slice(0, 1200);
+  const planningPrompt = String(input.planningPrompt || "").trim().slice(0, 1800);
+  const promptBlock = clipPrompt(
+    userPersonaPrompt({
+      name: persona.name,
+      age: persona.age,
+      gender: persona.gender,
+      background: persona.background,
+      stage: persona.stage,
+      voice: persona.voice,
+      audience: persona.audience,
+      trustAnchors: anchors,
+      noteTags: tags,
+    }),
+    2000,
+  );
   const system = [
+    "先逐句读完用户自己写的人设提示词，再写选题。用户写明的节奏、题材、事实、不写什么、口气，优先于推荐路线的默认写法。",
+    "推荐路线只决定栏目，以及这一栏怎样比上一篇更往前。不要把栏目模板写成另一套故事。",
     planningPrompt ||
       "你是小红书图文策划。根据这个人设自己的栏目往下写，不要套用另一个人设的栏目。",
     "硬性规则：",
     "1. 只输出 JSON 数组，不要 markdown，不要解释。",
     '2. 每项格式：{"id":"...","titleHint":"...","angle":"..."}',
-    "3. titleHint 最多 20 个字。求职日记必须保留「求职第N天」，N与待生成条目里给出的天数一致。",
-    "4. 每条只推进它自己的栏目。求职日记写新的天数进度，小日常写新的生活小事，干货写还没教过的方法，重启笔记写更后面的一程。",
-    "5. 已经出现过的天数、方法、日常场面、重启阶段不要再写一遍。",
-    "6. 只用上面这个人设提示词里的栏目。",
+    "3. titleHint 最多 20 个字。已排标题里的「求职第N天」必须保留，N 与给出的天数一致。",
+    "4. 每条只推进待生成条目里写明的那一个栏目，接已有笔记往下写，不换栏目。",
+    "5. 已经出现过的天数、方法、场面不要再写一遍。",
+    "6. 题材和边界以用户提示词为准。提示词里写了写什么、不写什么、多久一篇，就按那个来。",
+    "7. angle 用一两句说明这篇怎么贴用户原话，不超过 80 个字。",
   ].join("\n");
 
   const user = [
-    `人设名：${persona.name || "创作者"}`,
-    persona.age ? `年龄：${persona.age}` : "",
-    persona.gender ? `性别：${persona.gender}` : "",
-    persona.background ? `背景：${persona.background}` : "",
-    persona.stage ? `阶段：${persona.stage}` : "",
-    persona.voice ? `语气与边界：${String(persona.voice).slice(0, 200)}` : "",
-    persona.audience ? `读者：${persona.audience}` : "",
-    anchors.length ? `信任锚点：${anchors.join("；")}` : "",
-    tags.length ? `话题标签：${tags.join(" ")}` : "",
+    `【用户自己写的人设提示词】生成前逐句读完，全部遵守：\n${promptBlock}`,
     input.phaseLabel || input.phaseFocus
       ? `当前爆款阶段：${input.phaseLabel || ""}。${input.phaseFocus || ""}`
       : "",
@@ -143,7 +154,7 @@ export async function POST(req: Request) {
     "待生成条目：",
     ...posts.map(
       (p, i) =>
-        `${i + 1}. id=${p.id}; 栏目=${p.lane || ""}; format=${p.format || "story"}; phase=${p.phase ?? ""}`,
+        `${i + 1}. id=${p.id}; 栏目=${p.lane || ""}; 已排标题=${p.titleHint || ""}; format=${p.format || "story"}; phase=${p.phase ?? ""}`,
     ),
     `请输出长度为 ${posts.length} 的 JSON 数组，id 必须与上面一致。`,
   ]
@@ -182,7 +193,7 @@ export async function POST(req: Request) {
       const titleHint = clipChars(String(row.titleHint || row.title || ""), 20);
       const angle = String(row.angle || "")
         .trim()
-        .slice(0, 80);
+        .slice(0, 160);
       if (!topicId || !titleHint || !angle) continue;
       byId.set(topicId, { titleHint, angle });
     }

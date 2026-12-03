@@ -458,7 +458,7 @@ function synthesizeTopic(
   const voiceLead = persona?.voice
     ?.split(/[。\n]/)
     .map((part) => part.trim())
-    .find((part) => part.length >= 2);
+    .find((part) => part.length >= 2 && !/每\s*\d+\s*天|每十天|每周/.test(part));
   const phaseFocus = persona?.phases.find((phase) =>
     phase.id === phaseForWeek(week, persona),
   )?.focus;
@@ -590,7 +590,7 @@ export function buildWeekPosts(options: {
     const origin = calendarOrigin(options.earlierPosts ?? [], weekStart);
     const history = [...(options.earlierPosts ?? [])];
     for (let i = 0; i < postsPerWeek; i++) {
-      const lane = nextLane(planner, history);
+      const lane = nextLane(planner, history, { origin, weekStart });
       const earlierInLane = history.filter(
         (post) => laneOfPost(post, planner) === lane.label,
       );

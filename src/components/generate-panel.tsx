@@ -119,7 +119,7 @@ export function GeneratePanel({
   onClose?: () => void;
   onOpenPost?: (postId: string) => void;
 }) {
-  const { state, setPostStatus, saveDraft, updatePersona } = useAppStore();
+  const { state, saveDraft, publishDraft, updatePersona, deletePost } = useAppStore();
   const { requireAuth, user } = useAuth();
   const lookupId = postId ?? state.selectedPostId;
   const post =
@@ -144,6 +144,7 @@ export function GeneratePanel({
   const [localEnvReady, setLocalEnvReady] = useState(false);
   const [pendingCoverSeed, setPendingCoverSeed] = useState<number | null>(null);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const bodyReqId = useRef(0);
@@ -879,6 +880,15 @@ export function GeneratePanel({
               <Button
                 type="button"
                 size="sm"
+                variant="outline"
+                disabled={saving || busy}
+                onClick={() => setConfirmDelete(true)}
+              >
+                删除
+              </Button>
+              <Button
+                type="button"
+                size="sm"
                 className="bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
                 disabled={saving || busy}
                 onClick={() => void persistAndClose({ requireCloud: true })}
@@ -1057,7 +1067,7 @@ export function GeneratePanel({
           />
           <p className="text-xs text-[var(--ink-soft)]">
             {bodyTouchedRef.current || post.draft?.userEdited
-              ? "你已经改过正文。再写一段补充后点按钮，会保留你的原文，只把新情况加进去，不会整篇重写。"
+              ? "你已经改过正文，可以直接标为已发布。若要再补一句新情况，写在上面再点按钮，原文会保留。"
               : "填写不会自动生效，需点击「生成正文」才会进入文案。事实写得越全，正文越像你自己写的。"}
           </p>
         </div>
@@ -1125,6 +1135,20 @@ export function GeneratePanel({
             </span>
           ))}
           <CopyBtn text={note.tags.join(" ")} label="复制标签" />
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+          <p className="mr-auto text-xs text-[var(--ink-soft)]">
+            {bodyTouchedRef.current || post.draft?.userEdited
+              ? "改过的正文会按现在这篇发布。"
+              : "确认后按当前标题和正文发布。"}
+          </p>
+          <Button
+            type="button"
+            className="h-11 bg-[var(--coral)] px-6 text-white hover:bg-[var(--coral-deep)]"
+            onClick={() => setConfirmPublish(true)}
+          >
+            标为已发布（记下今天）
+          </Button>
         </div>
       </div>
 
@@ -1232,34 +1256,43 @@ export function GeneratePanel({
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button
-          type="button"
-          className="h-11 bg-[var(--coral)] px-6 text-white hover:bg-[var(--coral-deep)]"
-          onClick={() => setConfirmPublish(true)}
-        >
-          标为已发布（记下今天）
-        </Button>
-      </div>
-
+      <ConfirmDialog
+        open={confirmDelete}
+        title="确定删除这篇草稿？"
+        message={"删除后不可恢复，也不会自动补一篇新的。"}
+        confirmLabel="删除"
+        cancelLabel="取消"
+        danger
+        onConfirm={() => {
+          window.clearTimeout(persistTimerRef.current);
+          registerOpenEditor(null);
+          deletePost(post.id);
+          setConfirmDelete(false);
+          onClose?.();
+        }}
+        onCancel={() => setConfirmDelete(false)}
+      />
       <ConfirmDialog
         open={confirmPublish}
         title="确认发布？"
-        message={"标记为已发布后，这篇笔记不能再编辑。\n确定现在发布吗？"}
+        message={"按你现在这篇的标题和正文发布，包括你改过的字。\n发布后日历里记为已发布，这篇不能再改。"}
         confirmLabel="确认发布"
         danger
         onConfirm={() => {
-          saveDraft(post.id, {
+          window.clearTimeout(persistTimerRef.current);
+          const published = publishDraft(post.id, {
             titles: note.titles,
             titleIndex,
             body: note.body,
             tags: note.tags,
-          extra: draftExtra,
-          coverPrompt,
-          hasCover: Boolean(resultUrl) || Boolean(post.draft?.hasCover),
-        });
-          const published = setPostStatus(post.id, "published");
-          void flushPlannerCloud(published);
+            extra: draftExtra,
+            coverPrompt,
+            hasCover: Boolean(resultUrl) || Boolean(post.draft?.hasCover),
+            userEdited:
+              bodyTouchedRef.current || Boolean(post.draft?.userEdited),
+          });
+          const saved = published.posts.find((item) => item.id === post.id);
+          if (saved) postRef.current = saved;
           void reflectPersonaFromNotes(published.persona, published.posts)
             .then((nextPersona) => {
               if (nextPersona) updatePersona(nextPersona);

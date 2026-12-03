@@ -212,6 +212,17 @@ export function CalendarBoard({
                   </p>
                 ) : null}
               </button>
+              {published ? null : (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="mt-0.5 hidden shrink-0 rounded-[8px] sm:inline-flex"
+                  onClick={() => setPendingDeleteId(post.id)}
+                >
+                  删除
+                </Button>
+              )}
               <Button
                 type="button"
                 size="xs"
@@ -222,14 +233,26 @@ export function CalendarBoard({
                 {actionLabel(post)}
               </Button>
             </div>
-            <Button
-              type="button"
-              variant={published ? "outline" : "default"}
-              className={`mt-3 h-10 w-full rounded-[8px] sm:hidden ${actionClass}`}
-              onClick={() => void openNote(post)}
-            >
-              {actionLabel(post)}
-            </Button>
+            <div className="mt-3 flex gap-2 sm:hidden">
+              {published ? null : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10 flex-1 rounded-[8px]"
+                  onClick={() => setPendingDeleteId(post.id)}
+                >
+                  删除
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant={published ? "outline" : "default"}
+                className={`h-10 flex-1 rounded-[8px] ${actionClass}`}
+                onClick={() => void openNote(post)}
+              >
+                {actionLabel(post)}
+              </Button>
+            </div>
           </div>
         </SwipeDeleteRow>
       </li>
@@ -295,15 +318,25 @@ export function CalendarBoard({
             {nextPost.titleHint}
           </p>
         </div>
-        <Button
-          type="button"
-          className={`rounded-[8px] bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] ${
-            compact ? "h-9 shrink-0" : "mt-3 h-10 w-full sm:mt-0 sm:w-auto"
-          }`}
-          onClick={() => void openNote(nextPost)}
-        >
-          {label}
-        </Button>
+        <div className={`flex gap-2 ${compact ? "" : "mt-3 w-full sm:mt-0 sm:w-auto"}`}>
+          <Button
+            type="button"
+            variant="outline"
+            className={`rounded-[8px] ${compact ? "h-9 shrink-0" : "h-10 flex-1 sm:flex-none"}`}
+            onClick={() => setPendingDeleteId(nextPost.id)}
+          >
+            删除
+          </Button>
+          <Button
+            type="button"
+            className={`rounded-[8px] bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] ${
+              compact ? "h-9 shrink-0" : "h-10 flex-1 sm:flex-none"
+            }`}
+            onClick={() => void openNote(nextPost)}
+          >
+            {label}
+          </Button>
+        </div>
       </div>
     );
   }

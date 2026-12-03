@@ -318,7 +318,7 @@ function buildIdentity(post: CalendarPost, persona: CreatorPersona): string {
   const voiceLead = persona.voice
     .split(/[。\n]/)
     .map((part) => part.trim())
-    .find((part) => part.length >= 2);
+    .find((part) => part.length >= 2 && !/每\s*\d+\s*天|每十天|每周/.test(part));
   const bits = [
     voiceLead ? voiceLead.slice(0, 40) : null,
     persona.age ? `${persona.age}岁` : null,

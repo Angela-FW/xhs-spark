@@ -209,7 +209,10 @@ function CloudSyncBridge({
       saved = true;
     } catch (err) {
       console.error("cloud save failed", err);
-      pendingPush.current = next;
+      // A newer snapshot may already be waiting (for example 发布 landed
+      // while this older draft upload was in flight). Do not put the old
+      // copy back in front of it.
+      if (!pendingPush.current) pendingPush.current = next;
     } finally {
       pushing.current = false;
     }

@@ -15,7 +15,6 @@ import {
   mondayOfContainingWeek,
   mondayOnOrAfter,
   todayLocal,
-  uniqueCalendarPostId,
   weekNumberForDate,
   weekStartForWeek,
 } from "./year-calendar";
@@ -27,7 +26,6 @@ import {
   clonePersona,
   customPersonaCount,
   defaultCalendarStart,
-  defaultPostsPerWeek,
   ensurePersonaTopicSeeds,
   getPreset,
   normalizePersona,
@@ -128,6 +126,8 @@ export type PersonaWorkspace = {
   insights: InsightCard[];
   /** Tombstones so cloud merge does not resurrect deleted inspirations. */
   deletedInsightIds: string[];
+  /** Tombstones so cloud merge does not resurrect deleted notes, including drafts. */
+  deletedPostIds: string[];
   collections: NoteCollection[];
   /** Tombstones so cloud merge does not resurrect deleted collections. */
   deletedCollectionIds: string[];
@@ -153,6 +153,8 @@ export type AppState = {
   insights: InsightCard[];
   /** Tombstones so cloud merge does not resurrect deleted inspirations. */
   deletedInsightIds: string[];
+  /** Tombstones so cloud merge does not resurrect deleted notes, including drafts. */
+  deletedPostIds: string[];
   collections: NoteCollection[];
   /** Tombstones so cloud merge does not resurrect deleted collections. */
   deletedCollectionIds: string[];
@@ -165,6 +167,32 @@ export type AppState = {
 };
 
 const MAX_DELETED_INSIGHT_IDS = 500;
+const MAX_DELETED_POST_IDS = 500;
+
+export function rememberDeletedPostId(
+  deletedPostIds: string[] | undefined,
+  postId: string,
+): string[] {
+  const next = [
+    postId,
+    ...(deletedPostIds ?? []).filter((id) => id !== postId),
+  ];
+  return next.slice(0, MAX_DELETED_POST_IDS);
+}
+
+export function normalizeDeletedPostIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(String).filter(Boolean).slice(0, MAX_DELETED_POST_IDS);
+}
+
+export function withoutDeletedPosts(
+  posts: CalendarPost[],
+  deletedPostIds: string[] | undefined,
+): CalendarPost[] {
+  const deleted = new Set(deletedPostIds ?? []);
+  if (!deleted.size) return posts;
+  return posts.filter((post) => !deleted.has(post.id));
+}
 
 export function rememberDeletedCollectionId(
   deletedCollectionIds: string[] | undefined,
@@ -433,6 +461,7 @@ function emptyActiveMirror(persona: CreatorPersona = DEFAULT_PERSONA): Omit<
     weekMeta: [],
     insights: [],
     deletedInsightIds: [],
+    deletedPostIds: [],
     collections: [],
     deletedCollectionIds: [],
     feedback: [],
@@ -460,6 +489,7 @@ function workspaceFromMirror(
     weekMeta: state.weekMeta,
     insights: state.insights,
     deletedInsightIds: state.deletedInsightIds ?? [],
+    deletedPostIds: state.deletedPostIds ?? [],
     collections: state.collections ?? [],
     deletedCollectionIds: state.deletedCollectionIds ?? [],
     selectedPostId: state.selectedPostId,
@@ -481,10 +511,11 @@ function mirrorFromWorkspace(ws: PersonaWorkspace): Omit<
     persona: ensurePersonaTopicSeeds(clonePersona(ws.persona)),
     calendarStart: ws.calendarStart,
     scheduleAsOf: ws.scheduleAsOf,
-    posts: packed.posts,
+    posts: withoutDeletedPosts(packed.posts, ws.deletedPostIds),
     weekMeta: ws.weekMeta,
     insights: (ws.insights ?? []).filter((i) => !deleted.has(String(i.id))),
     deletedInsightIds: ws.deletedInsightIds ?? [],
+    deletedPostIds: normalizeDeletedPostIds(ws.deletedPostIds),
     collections: packed.collections,
     deletedCollectionIds: packed.deletedCollectionIds,
     feedback: ws.feedback,
@@ -614,6 +645,7 @@ export function startFromPreset(state: AppState, presetId: PresetId): AppState {
     })),
     insights: [],
     deletedInsightIds: [],
+    deletedPostIds: [],
     collections: [],
     deletedCollectionIds: [],
     selectedPostId: cal.posts[0]?.id ?? null,
@@ -705,13 +737,7 @@ function relocatePublishedPostsByDate(state: AppState): AppState {
   }
   posts.sort((a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek);
 
-  let next: AppState = { ...state, posts, calendarStart: origin };
-  for (const sourceWeek of sourceWeeks) {
-    if (!next.posts.some((p) => p.week === sourceWeek)) {
-      next = addPlaceholdersForWeek(next, sourceWeek);
-    }
-  }
-  return next;
+  return { ...state, posts, calendarStart: origin };
 }
 
 /**
@@ -1179,7 +1205,7 @@ export function applyWeekTopicPatches(
     }
     const hit = patches.find((item) => item.id === post.id);
     const titleHint = clipTopicTitle(hit?.titleHint || "");
-    const angle = (hit?.angle || "").trim().slice(0, 180);
+    const angle = (hit?.angle || "").trim().slice(0, 220);
     if (!titleHint || !angle) return post;
     const day = /求职第(\d+)天/.exec(post.titleHint);
     const nextDay = /求职第(\d+)天/.exec(titleHint);
@@ -1259,6 +1285,7 @@ export function upsertSavedPersona(
       weekMeta: [],
       insights: [],
       deletedInsightIds: [],
+      deletedPostIds: [],
       collections: [],
       deletedCollectionIds: [],
       selectedPostId: null,
@@ -1307,9 +1334,13 @@ function migrateParsed(
           id: String(w.id || newWorkspaceId()),
           label: String(w.label || w.persona?.name || "未命名人设"),
           persona: ensurePersonaTopicSeeds(normalizePersona(w.persona)),
-          posts: packed.posts,
+          posts: withoutDeletedPosts(
+            packed.posts,
+            normalizeDeletedPostIds(w.deletedPostIds),
+          ),
           collections: packed.collections,
           deletedCollectionIds: packed.deletedCollectionIds,
+          deletedPostIds: normalizeDeletedPostIds(w.deletedPostIds),
           weekMeta: Array.isArray(w.weekMeta) ? w.weekMeta : [],
           deletedInsightIds: Array.isArray(w.deletedInsightIds)
             ? w.deletedInsightIds.map(String).slice(0, MAX_DELETED_INSIGHT_IDS)
@@ -1377,6 +1408,7 @@ function migrateParsed(
       deletedInsightIds: Array.isArray(parsed.deletedInsightIds)
         ? parsed.deletedInsightIds.map(String).slice(0, MAX_DELETED_INSIGHT_IDS)
         : [],
+      deletedPostIds: normalizeDeletedPostIds(parsed.deletedPostIds),
       collections: [],
       deletedCollectionIds: [],
       selectedPostId: parsed.selectedPostId ?? parsed.posts[0]?.id ?? null,
@@ -1409,11 +1441,12 @@ function migrateParsed(
             week: w.week,
             postsPerWeek: w.postsPerWeek,
           })),
-          insights: [],
-          deletedInsightIds: [],
-          collections: [],
-          deletedCollectionIds: [],
-          selectedPostId: cal.posts[0]?.id ?? null,
+    insights: [],
+    deletedInsightIds: [],
+    deletedPostIds: [],
+    collections: [],
+    deletedCollectionIds: [],
+    selectedPostId: cal.posts[0]?.id ?? null,
           feedback: [],
           weights: { ...DEFAULT_WEIGHTS },
           pending: null,
@@ -1474,6 +1507,7 @@ function migrateParsed(
       deletedInsightIds: Array.isArray(parsed.deletedInsightIds)
         ? parsed.deletedInsightIds.map(String).slice(0, MAX_DELETED_INSIGHT_IDS)
         : [],
+      deletedPostIds: normalizeDeletedPostIds(parsed.deletedPostIds),
       collections: [],
       deletedCollectionIds: [],
       selectedPostId: parsed.selectedPostId ?? parsed.posts[0]?.id ?? null,
@@ -1648,57 +1682,7 @@ export function rebalancePublishedWeeks(state: AppState): AppState {
   return rollUnpublishedSchedule(state);
 }
 
-function weekQuota(state: AppState, week: number): number {
-  return Math.max(
-    1,
-    state.weekMeta.find((w) => w.week === week)?.postsPerWeek ??
-      defaultPostsPerWeek(week),
-  );
-}
-
-function addPlaceholdersForWeek(
-  state: AppState,
-  week: number,
-  extraUsedTitles: string[] = [],
-): AppState {
-  const existingInWeek = state.posts.filter((p) => p.week === week).length;
-  const need = weekQuota(state, week) - existingInWeek;
-  if (need <= 0) return state;
-
-  const start = state.calendarStart || defaultCalendarStart();
-  const weekStart = weekStartForWeek(start, week);
-  const usedTitles = new Set([
-    ...state.posts.flatMap((p) => [p.titleHint, ...(p.draft?.titles ?? [])]),
-    ...extraUsedTitles,
-  ]);
-  const usedThemes = coveredThemesFromPosts(state.posts);
-  const existingIds = new Set(state.posts.map((p) => p.id));
-  const built = buildWeekPosts({
-    week,
-    weekStart,
-    persona: ensurePersonaTopicSeeds(state.persona),
-    usedTitles,
-    usedThemes,
-    earlierPosts: state.posts,
-    count: need,
-  });
-  const fills = built.posts.slice(0, need).map((p, i) => ({
-    ...p,
-    id: uniqueCalendarPostId(existingIds, week, existingInWeek + i),
-    indexInWeek: existingInWeek + i,
-  }));
-  const weekMeta = state.weekMeta.some((w) => w.week === week)
-    ? state.weekMeta
-    : [...state.weekMeta, { week, postsPerWeek: weekQuota(state, week) }].sort(
-        (a, b) => a.week - b.week,
-      );
-  let posts = [...state.posts, ...fills];
-  posts = reindexWeek(posts, week);
-  posts.sort((a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek);
-  return { ...state, posts, weekMeta };
-}
-
-/** Unpublished remaining notes become week 1…n; planned slots follow 爆款路径. */
+/** Keep drafted notes. New planned notes are only added from 生成下一周. */
 function resetUnpublishedToWeekOne(state: AppState): AppState {
   const start = state.calendarStart || defaultCalendarStart();
   const byOldWeek = new Map<number, CalendarPost[]>();
@@ -1708,7 +1692,6 @@ function resetUnpublishedToWeekOne(state: AppState): AppState {
     byOldWeek.set(post.week, list);
   }
   const oldWeeks = [...byOldWeek.keys()].sort((a, b) => a - b);
-  const weekCount = Math.max(oldWeeks.length, 1);
   const drafted: CalendarPost[] = [];
   oldWeeks.forEach((oldWeek, i) => {
     const week = i + 1;
@@ -1722,17 +1705,20 @@ function resetUnpublishedToWeekOne(state: AppState): AppState {
       });
     }
   });
+  const draftedWeeks = [...new Set(drafted.map((post) => post.week))].sort(
+    (a, b) => a - b,
+  );
   let next: AppState = {
     ...state,
     posts: drafted,
-    weekMeta: Array.from({ length: weekCount }, (_, i) => ({
-      week: i + 1,
-      postsPerWeek: defaultPostsPerWeek(i + 1),
+    weekMeta: draftedWeeks.map((week) => ({
+      week,
+      postsPerWeek: Math.max(
+        1,
+        drafted.filter((post) => post.week === week).length,
+      ),
     })),
   };
-  for (let week = 1; week <= weekCount; week++) {
-    next = addPlaceholdersForWeek(next, week);
-  }
   const first = next.posts[0]?.id ?? null;
   return {
     ...next,
@@ -1761,19 +1747,28 @@ export function deleteCalendarPost(state: AppState, postId: string): AppState {
     assignedPostIds: insight.assignedPostIds.filter((id) => id !== postId),
   }));
 
-  let next: AppState = { ...state, posts, selectedPostId, insights };
+  let next: AppState = {
+    ...state,
+    posts,
+    selectedPostId,
+    insights,
+    deletedPostIds: rememberDeletedPostId(state.deletedPostIds, postId),
+  };
   const publishedLeft = next.posts.some((p) => p.status === "published");
   const weekEmpty = !next.posts.some((p) => p.week === emptiedWeek);
 
   if (hadPublished && deletingPublished && !publishedLeft) {
     return rollUnpublishedSchedule(resetUnpublishedToWeekOne(next));
   }
-  if (weekEmpty) {
-    if (deletingPublished && publishedLeft) {
-      return rollUnpublishedSchedule(compactWeeksAfterHole(next, emptiedWeek));
-    }
-    next = addPlaceholdersForWeek(next, emptiedWeek, [target.titleHint]);
+  if (weekEmpty && deletingPublished && publishedLeft) {
+    return rollUnpublishedSchedule(compactWeeksAfterHole(next, emptiedWeek));
   }
+  next = {
+    ...next,
+    weekMeta: next.weekMeta.filter((row) =>
+      next.posts.some((post) => post.week === row.week),
+    ),
+  };
   return rollUnpublishedSchedule(next);
 }
 
@@ -1817,6 +1812,27 @@ function compactWeeksAfterHole(state: AppState, emptiedWeek: number): AppState {
     ),
   };
   return next;
+}
+
+/** Save the current editor text and mark the note published in one step. */
+export function publishSavedDraft(
+  state: AppState,
+  postId: string,
+  draft: {
+    titles: string[];
+    titleIndex: number;
+    body: string;
+    tags: string[];
+    extra?: string;
+    coverPrompt?: string;
+    hasCover?: boolean;
+    coverUpdatedAt?: string;
+    userEdited?: boolean;
+  },
+  today = todayLocal(),
+): AppState {
+  const saved = savePostDraft(state, postId, draft);
+  return setPostPublishStatus(saved, postId, "published", today);
 }
 
 /** Persist generate draft; bump planned → drafted; sync titleHint from chosen title. */

@@ -36,6 +36,7 @@ import {
   createNoteCollection,
   deleteNoteCollection,
   renameNoteCollection,
+  publishSavedDraft,
   savePostDraft,
   saveState,
   selectSavedPersona,
@@ -82,6 +83,20 @@ type StoreApi = {
         userEdited?: boolean;
       },
     ) => AppState;
+  publishDraft: (
+    postId: string,
+    draft: {
+      titles: string[];
+      titleIndex: number;
+      body: string;
+      tags: string[];
+      extra?: string;
+      coverPrompt?: string;
+      hasCover?: boolean;
+      coverUpdatedAt?: string;
+      userEdited?: boolean;
+    },
+  ) => AppState;
   createCollection: (name: string) => { id?: string; error?: string };
   renameCollection: (id: string, name: string) => { error?: string };
   deleteCollection: (id: string) => void;
@@ -357,6 +372,30 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const publishDraft = useCallback(
+    (
+      postId: string,
+      draft: {
+        titles: string[];
+        titleIndex: number;
+        body: string;
+        tags: string[];
+        extra?: string;
+        coverPrompt?: string;
+        hasCover?: boolean;
+        coverUpdatedAt?: string;
+        userEdited?: boolean;
+      },
+    ) => {
+      const next = publishSavedDraft(stateRef.current, postId, draft);
+      flushLocal(next);
+      setState(next);
+      void flushPlannerCloud(next);
+      return next;
+    },
+    [],
+  );
+
   const createCollection = useCallback((name: string) => {
     const result = createNoteCollection(stateRef.current, name);
     if (result.error || !result.id) return { error: result.error ?? "创建失败" };
@@ -568,7 +607,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void deleteCoverImage(postId).catch((err) => {
       console.error("delete cover failed", err);
     });
-    setState((s) => deleteCalendarPost(s, postId));
+    const drop = (current: AppState) => deleteCalendarPost(current, postId);
+    const eager = drop(stateRef.current);
+    flushLocal(eager);
+    void flushPlannerCloud(eager);
+    setState((current) => {
+      const next = drop(current);
+      flushLocal(next);
+      void flushPlannerCloud(next);
+      return next;
+    });
   }, []);
 
   const exportJson = useCallback(() => exportState(state), [state]);
@@ -610,6 +658,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       assignInsight,
       setPostStatus,
       saveDraft,
+      publishDraft,
       createCollection,
       renameCollection,
       deleteCollection,
@@ -645,6 +694,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       assignInsight,
       setPostStatus,
       saveDraft,
+      publishDraft,
       createCollection,
       renameCollection,
       deleteCollection,

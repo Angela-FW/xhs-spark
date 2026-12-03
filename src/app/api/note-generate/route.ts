@@ -5,6 +5,7 @@ import {
   runCfText,
 } from "@/lib/cf-text";
 import { sanitizeSeriesContext } from "@/lib/collection-series";
+import { clipPrompt, userPersonaPrompt } from "@/lib/persona-brief";
 import { requireUserForAi } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
@@ -107,10 +108,10 @@ export async function POST(req: Request) {
   const name = String(input.persona?.name || "").trim().slice(0, 40);
   const age = Number(input.persona?.age) || 0;
   const gender = String(input.persona?.gender || "").trim().slice(0, 8);
-  const stage = String(input.persona?.stage || "").trim().slice(0, 80);
-  const voice = String(input.persona?.voice || "").trim().slice(0, 200);
-  const audience = String(input.persona?.audience || "").trim().slice(0, 80);
-  const background = String(input.persona?.background || "").trim().slice(0, 80);
+  const stage = String(input.persona?.stage || "").trim().slice(0, 400);
+  const voice = String(input.persona?.voice || "").trim().slice(0, 1500);
+  const audience = String(input.persona?.audience || "").trim().slice(0, 240);
+  const background = String(input.persona?.background || "").trim().slice(0, 400);
   const trustAnchors = (input.persona?.trustAnchors || [])
     .map((item) => String(item).trim())
     .filter(Boolean)
@@ -166,14 +167,14 @@ export async function POST(req: Request) {
   const system = [
     "你是小红书博主，用第一人称写能直接发的日记体正文。",
     "硬性规则：",
-    "0. 【人设设定】优先于范文。语气与边界、信任锚点、话题标签、读者、背景、阶段、内容方向必须遵守。人设没写过的职业、场景、物件不要写。",
+    "0. 先逐句读【用户自己写的人设提示词】。节奏、写什么、不写什么、事实和口气都按用户原话。推荐结构和范文都不能改掉用户写明的要求。人设和素材没写过的经历不要编。",
     "1. 只输出正文，不要标题、不要话题标签、不要解释。",
     "2. 短句、频繁换行，一段一两句，段与段空一行。像自己打字，不像小作文。",
     preserveUserEdit
       ? "3. 【补充当下情况】里正文还没有的事实要补进去。已经出现过的不要重复写一遍。"
       : contentMix === "life"
-        ? "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：物件、场景、动作、数字。不要改名，不要删，不要换成求职情节。"
-        : "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文：数字、天数、项目名、岗位地点、猎头、已读不回。项目要写清做什么、解决什么问题，不要改名，不要删，不要「点到为止」。",
+        ? "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文。除此之外只写人设提示词里有的事实，不要改名，不要删，不要换成求职情节。"
+        : "3. 【补充当下情况】和【灵感素材】是必用事实，每次生成（含重新生成）都必须写进正文。除此之外只写人设提示词里有的事实，不要为了像范文去编提示词里没有的岗位、猎头或已读不回。",
     "4. 没有写过的经历、项目、对话、数量、时间不要编。素材少时就写眼前能核对的动作，不要用船、深海、被抛弃、海浪这类文学隐喻。",
     "5. 禁止空话：坚持不懈、不可思议、赋能、底层逻辑、一定要加油。规划黑话也不要：变量、节律、耗竭、复盘清单。",
     preserveUserEdit
@@ -193,18 +194,24 @@ export async function POST(req: Request) {
     .filter((line): line is string => line !== null)
     .join("\n");
 
+  const promptBlock = clipPrompt(
+    userPersonaPrompt({
+      name,
+      age,
+      gender,
+      background,
+      stage,
+      voice,
+      audience,
+      trustAnchors,
+      noteTags,
+    }),
+    2000,
+  );
   const user = [
     [
-      "【人设设定】写的时候必须像这个人：",
-      name ? `人设：${name}` : "",
-      age ? `年龄：${age}` : "",
-      gender ? `性别：${gender}` : "",
-      background ? `背景：${background}` : "",
-      stage ? `阶段：${stage}` : "",
-      voice ? `语气与边界：${voice}` : "",
-      audience ? `读者：${audience}` : "",
-      trustAnchors.length ? `信任锚点：${trustAnchors.join("；")}` : "",
-      noteTags.length ? `话题标签：${noteTags.join(" ")}` : "",
+      "【用户自己写的人设提示词】写之前逐句读完，全部遵守：",
+      promptBlock,
       contentMix === "life"
         ? "内容方向：生活记录。不要写成求职或面试。"
         : contentMix === "career"

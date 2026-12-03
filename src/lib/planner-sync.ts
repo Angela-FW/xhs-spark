@@ -62,6 +62,7 @@ export function syncFingerprint(state: AppState): string {
           polished: i.polished,
         })),
       deletedInsightIds: [...(ws.deletedInsightIds ?? [])].sort(),
+      deletedPostIds: [...(ws.deletedPostIds ?? [])].sort(),
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return JSON.stringify({
@@ -195,6 +196,7 @@ function mergeById<T extends { id: string }>(left: T[], right: T[]): T[] {
 function mergePostLists(
   remote: CalendarPost[],
   local: CalendarPost[],
+  deleted: Set<string>,
 ): CalendarPost[] {
   const result = new Map<string, CalendarPost>();
   const slotOwner = new Map<string, string>();
@@ -226,8 +228,12 @@ function mergePostLists(
     if (!slotOwner.has(slot)) slotOwner.set(slot, post.id);
   }
 
-  for (const post of remote) absorb(post, true);
-  for (const post of local) absorb(post, postWeight(post) > 0);
+  for (const post of remote) {
+    if (!deleted.has(post.id)) absorb(post, true);
+  }
+  for (const post of local) {
+    if (!deleted.has(post.id)) absorb(post, postWeight(post) > 0);
+  }
   return [...result.values()].sort(
     (a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek,
   );
@@ -302,9 +308,11 @@ export function preserveInsightDeletions(incoming: AppState, latest: AppState): 
   const incomingFlushed = syncActiveWorkspace(incoming);
   const extra = new Map<string, string[]>();
   const extraCollections = new Map<string, string[]>();
+  const extraPosts = new Map<string, string[]>();
   for (const ws of latestFlushed.workspaces) {
     extra.set(ws.id, [...(ws.deletedInsightIds ?? [])]);
     extraCollections.set(ws.id, [...(ws.deletedCollectionIds ?? [])]);
+    extraPosts.set(ws.id, [...(ws.deletedPostIds ?? [])]);
   }
   if (latestFlushed.activeWorkspaceId && latestFlushed.deletedInsightIds?.length) {
     const id = latestFlushed.activeWorkspaceId;
@@ -316,6 +324,10 @@ export function preserveInsightDeletions(incoming: AppState, latest: AppState): 
       ...(extraCollections.get(id) ?? []),
       ...latestFlushed.deletedCollectionIds,
     ]);
+  }
+  if (latestFlushed.activeWorkspaceId && latestFlushed.deletedPostIds?.length) {
+    const id = latestFlushed.activeWorkspaceId;
+    extraPosts.set(id, [...(extraPosts.get(id) ?? []), ...latestFlushed.deletedPostIds]);
   }
   const workspaces = incomingFlushed.workspaces.map((ws) => {
     const deletedInsightIds = mergeDeletedInsightIds(
@@ -332,17 +344,25 @@ export function preserveInsightDeletions(incoming: AppState, latest: AppState): 
       (c) => !deletedCollections.has(c.id),
     );
     const live = new Set(collections.map((c) => c.id));
+    const deletedPostIds = mergeDeletedInsightIds(
+      extraPosts.get(ws.id) ?? [],
+      ws.deletedPostIds ?? [],
+    );
+    const deletedPosts = new Set(deletedPostIds);
     return {
       ...ws,
       deletedInsightIds,
       insights: (ws.insights ?? []).filter((i) => !deleted.has(String(i.id))),
       deletedCollectionIds,
+      deletedPostIds,
       collections,
-      posts: ws.posts.map((post) =>
-        post.collectionId && !live.has(post.collectionId)
-          ? { ...post, collectionId: undefined }
-          : post,
-      ),
+      posts: ws.posts
+        .filter((post) => !deletedPosts.has(post.id))
+        .map((post) =>
+          post.collectionId && !live.has(post.collectionId)
+            ? { ...post, collectionId: undefined }
+            : post,
+        ),
     };
   });
   const active =
@@ -353,6 +373,7 @@ export function preserveInsightDeletions(incoming: AppState, latest: AppState): 
         workspaces,
         insights: active.insights,
         deletedInsightIds: active.deletedInsightIds,
+        deletedPostIds: active.deletedPostIds,
         collections: active.collections,
         deletedCollectionIds: active.deletedCollectionIds,
         posts: active.posts,
@@ -373,7 +394,15 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     deletedCols,
   );
   const liveCollections = new Set(collections.map((c) => c.id));
-  const posts = mergePostLists(remote.posts, local.posts).map((post) =>
+  const deletedPostIds = mergeDeletedInsightIds(
+    remote.deletedPostIds ?? [],
+    local.deletedPostIds ?? [],
+  );
+  const posts = mergePostLists(
+    remote.posts,
+    local.posts,
+    new Set(deletedPostIds),
+  ).map((post) =>
     post.collectionId && !liveCollections.has(post.collectionId)
       ? { ...post, collectionId: undefined }
       : post,
@@ -404,6 +433,7 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     weekMeta: local.weekMeta,
     insights: local.insights,
     deletedInsightIds: local.deletedInsightIds ?? [],
+    deletedPostIds: local.deletedPostIds ?? [],
     collections: local.collections ?? [],
     deletedCollectionIds: local.deletedCollectionIds ?? [],
     feedback: local.feedback,
@@ -423,6 +453,7 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     weekMeta: remote.weekMeta,
     insights: remote.insights,
     deletedInsightIds: remote.deletedInsightIds ?? [],
+    deletedPostIds: remote.deletedPostIds ?? [],
     collections: remote.collections ?? [],
     deletedCollectionIds: remote.deletedCollectionIds ?? [],
     feedback: remote.feedback,
@@ -446,6 +477,7 @@ function mergeWorkspace(remote: PersonaWorkspace, local: PersonaWorkspace): Pers
     posts,
     insights,
     deletedInsightIds,
+    deletedPostIds,
     collections,
     deletedCollectionIds,
     feedback,
@@ -515,6 +547,7 @@ export function mergePlannerStates(local: AppState, remote: AppState): AppState 
     weekMeta: nextActive?.weekMeta ?? [],
     insights: nextActive?.insights ?? [],
     deletedInsightIds: nextActive?.deletedInsightIds ?? [],
+    deletedPostIds: nextActive?.deletedPostIds ?? [],
     collections: nextActive?.collections ?? [],
     deletedCollectionIds: nextActive?.deletedCollectionIds ?? [],
     feedback: nextActive?.feedback ?? [],
@@ -594,6 +627,8 @@ export function sealPlannerSyncPlan(
   open: OpenEditorSnapshot | null,
 ): PlannerSyncPlan {
   if (!open) return plan;
+  const deletedPosts = new Set(local.deletedPostIds ?? []);
+  if (deletedPosts.has(open.postId)) return plan;
   const painted = savePostDraft(plan.applyLocal ?? local, open.postId, open.draft);
   const uploaded = savePostDraft(plan.upload ?? painted, open.postId, open.draft);
   const paintedFp = syncFingerprint(painted);

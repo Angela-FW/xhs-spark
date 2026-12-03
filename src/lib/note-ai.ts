@@ -84,7 +84,7 @@ async function fetchNoteBodyOnce(
         audience: persona.audience,
         background: persona.background,
         contentMix: persona.contentMix,
-        trustAnchors: persona.trustAnchors.slice(0, 8),
+        trustAnchors: persona.trustAnchors.slice(0, 12),
         noteTags: persona.noteTags.slice(0, 12),
       },
       extraNote,

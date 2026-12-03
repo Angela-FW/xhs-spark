@@ -458,7 +458,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
         <div className="mt-4 space-y-2">
           <Label htmlFor="persona-voice">语气与边界</Label>
           <p className="text-xs leading-5 text-[var(--ink-soft)]">
-            后面的待写笔记会按这里的原话排。你改了语气、锚点或标签，待写会跟着改；已发布笔记的调性也会写回这里。
+            生成选题和正文时会整段读这里，再套这个人设的起号栏目。你改了语气、锚点或标签，待写会跟着改；已发布笔记的调性也会写回这里。
           </p>
           <Textarea
             id="persona-voice"
