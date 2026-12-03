@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { distillCoverPromptWithLlm } from "@/lib/cover-distill-server";
 import { buildCoverImagePrompt } from "@/lib/cover-prompt";
-import { kolorsErrorMessage, runKolors } from "@/lib/cover-kolors";
+import { kolorsErrorMessage, kolorsImageBase64, runKolors } from "@/lib/cover-kolors";
 import { missingSiliconflowKeyMessage, resolveSiliconflowKey } from "@/lib/cover-server";
 import {
   resolveCoverVisualPrompt,
@@ -37,15 +37,10 @@ function jsonError(message: string, status: number, detail?: string) {
   );
 }
 
-function asImageJson(result: { b64?: string; url?: string }) {
-  if (result.b64) {
-    const cleaned = result.b64.replace(/^data:image\/\w+;base64,/, "");
-    return NextResponse.json({ data: [{ b64_json: cleaned }] });
-  }
-  if (result.url) {
-    return NextResponse.json({ data: [{ url: result.url }] });
-  }
-  return jsonError("硅基流动未返回图片数据", 502);
+async function asImageJson(result: { b64?: string; url?: string }) {
+  const b64 = await kolorsImageBase64(result);
+  if (!b64) return jsonError("硅基流动图片下载失败", 502);
+  return NextResponse.json({ data: [{ b64_json: b64 }] });
 }
 
 /**
@@ -96,7 +91,7 @@ export async function POST(req: NextRequest) {
       console.error("Kolors failed", result.status, result.detail.slice(0, 200));
       return jsonError(kolorsErrorMessage(result.status, result.detail), result.status, result.detail);
     }
-    return asImageJson(result);
+    return await asImageJson(result);
   } catch (err) {
     return jsonError(err instanceof Error ? err.message : "代理失败", 500);
   }

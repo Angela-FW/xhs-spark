@@ -88,6 +88,23 @@ async function callKolors(
   return { ok: false, status: 502, detail: text.slice(0, 300) };
 }
 
+/** Download a Kolors URL on the server so the phone never fetches the image host. */
+export async function kolorsImageBase64(result: {
+  b64?: string;
+  url?: string;
+}): Promise<string | null> {
+  if (result.b64) {
+    const cleaned = result.b64.replace(/^data:image\/\w+;base64,/, "");
+    return cleaned || null;
+  }
+  if (!result.url) return null;
+  const img = await fetch(result.url);
+  if (!img.ok) return null;
+  const bytes = Buffer.from(await img.arrayBuffer());
+  if (!bytes.byteLength) return null;
+  return bytes.toString("base64");
+}
+
 export function kolorsErrorMessage(status: number, detail: string): string {
   const d = (detail || "").toLowerCase();
   if (

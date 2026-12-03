@@ -1,3 +1,4 @@
+import { isDiarySeriesPost } from "./collection-series";
 import { diaryDayInText, diaryTitle, maxDiaryDay, overallUpdateDays, updateSpacing } from "./persona-planners";
 import { phraseWithin, repairQuotedCuts } from "./phrase";
 import { openDirectionInsights } from "./insights";
@@ -388,6 +389,63 @@ export function assignPostCollection(
     collectionId: collectionId || undefined,
     collectionSetAt: new Date().toISOString(),
   });
+}
+
+function withDiaryCollection(
+  posts: CalendarPost[],
+  collections: NoteCollection[],
+): { posts: CalendarPost[]; collections: NoteCollection[] } | null {
+  const targets = posts.filter(
+    (post) => isDiarySeriesPost(post) && !post.collectionId && !post.collectionSetAt,
+  );
+  if (!targets.length) return null;
+  let nextCollections = collections;
+  let series = nextCollections.find((item) => item.name === "求职日记");
+  if (!series) {
+    if (nextCollections.length >= MAX_NOTE_COLLECTIONS) return null;
+    const now = new Date().toISOString();
+    series = {
+      id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: "求职日记",
+      createdAt: now,
+      updatedAt: now,
+    };
+    nextCollections = [...nextCollections, series];
+  }
+  const ids = new Set(targets.map((post) => post.id));
+  const now = new Date().toISOString();
+  return {
+    collections: nextCollections,
+    posts: posts.map((post) =>
+      ids.has(post.id)
+        ? { ...post, collectionId: series.id, collectionSetAt: now }
+        : post,
+    ),
+  };
+}
+
+/** Put unassigned 求职日记 notes into the 求职日记 collection. Explicit choices stay. */
+export function assignDiarySeries(state: AppState): AppState {
+  const mirror = withDiaryCollection(state.posts, state.collections ?? []);
+  let next = state;
+  if (mirror) {
+    next = syncActiveWorkspace({
+      ...state,
+      posts: mirror.posts,
+      collections: mirror.collections,
+    });
+  }
+  let otherChanged = false;
+  const workspaces = next.workspaces.map((ws) => {
+    if (ws.id === next.activeWorkspaceId) return ws;
+    const patched = withDiaryCollection(ws.posts, ws.collections ?? []);
+    if (!patched) return ws;
+    otherChanged = true;
+    return { ...ws, posts: patched.posts, collections: patched.collections };
+  });
+  if (!mirror && !otherChanged) return state;
+  if (!otherChanged) return next;
+  return { ...next, workspaces };
 }
 
 /** Remember a deleted insight id (capped) so sync will not bring it back. */
@@ -1658,7 +1716,9 @@ function persistPlanner(state: AppState) {
 
 function parsePlannerRaw(raw: string): AppState {
   const parsed = JSON.parse(raw) as Partial<AppState> & { version?: number };
-  return rebalancePublishedWeeks(rollUnpublishedSchedule(migrateParsed(parsed)));
+  return assignDiarySeries(
+    rebalancePublishedWeeks(rollUnpublishedSchedule(migrateParsed(parsed))),
+  );
 }
 
 function loadLastGoodPlanner(): AppState | null {

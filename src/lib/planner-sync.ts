@@ -6,6 +6,7 @@ import {
   type NoteCollection,
   type PersonaWorkspace,
   MAX_NOTE_COLLECTIONS,
+  assignDiarySeries,
   ensureInitialNotes,
   plannerSubstanceScore,
   rollUnpublishedSchedule,
@@ -557,7 +558,7 @@ export function mergePlannerStates(local: AppState, remote: AppState): AppState 
     chat: nextActive?.chat ?? [],
     selectedPostId: keepSelected,
   };
-  return rollUnpublishedSchedule(ensureInitialNotes(next));
+  return assignDiarySeries(rollUnpublishedSchedule(ensureInitialNotes(next)));
 }
 
 /**

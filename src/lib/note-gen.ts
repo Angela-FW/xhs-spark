@@ -48,6 +48,20 @@ function pick<T>(list: T[], offset: number): T {
 }
 
 const TITLE_LIMIT = 20;
+const TITLE_COUNT = 5;
+
+const DIARY_PROGRESS = [
+  "简历还在改",
+  "面试还在等",
+  "投递有了回音",
+  "这十天的进度",
+  "新的面试安排",
+  "简历又改一版",
+  "还在等结果",
+  "真实求职进度",
+  "岗位还在推进",
+  "谈薪还没定",
+];
 
 function clipTitle(input: string): string {
   return phraseWithin(input.replace(/\s+/g, ""), TITLE_LIMIT) || "";
@@ -67,6 +81,16 @@ export function isUnreadableTitle(title: string): boolean {
   return Array.from(compact.slice(prefix.length + 1)).length < 4;
 }
 
+function uniquePhrases(list: string[]): string[] {
+  const out: string[] = [];
+  for (const item of list) {
+    const text = item.trim();
+    if (!text || out.includes(text)) continue;
+    out.push(text);
+  }
+  return out;
+}
+
 function diaryTitleOptions(post: CalendarPost, persona: CreatorPersona, seed: number): string[] {
   const day = post.titleHint.replace(/\s/g, "").match(/求职第?(\d+)天/);
   if (!day) return [];
@@ -74,13 +98,25 @@ function diaryTitleOptions(post: CalendarPost, persona: CreatorPersona, seed: nu
   const room = TITLE_LIMIT - Array.from(prefix).length - 1;
   const extras = [
     post.titleHint.split("｜").slice(1).join("｜"),
+    post.angle,
     ...post.materials.map((item) => item.polished || item.summary),
   ];
   const subs = diarySubtitles(persona, room, extras);
-  if (!subs.length) return [prefix];
-  const shift = subs.length ? seed % subs.length : 0;
-  const rotated = [...subs.slice(shift), ...subs.slice(0, shift)];
-  return rotated.slice(0, 5).map((phrase) => `${prefix}｜${phrase}`);
+  const fillers = DIARY_PROGRESS.map((line) => phraseWithin(line, room) || "").filter(
+    (line) => line.length >= 4,
+  );
+  const core = uniquePhrases(subs);
+  const extra = uniquePhrases(fillers).filter((line) => !core.includes(line));
+  let phrases: string[];
+  if (core.length >= TITLE_COUNT) {
+    const shift = seed % core.length;
+    phrases = [...core.slice(shift), ...core.slice(0, shift)].slice(0, TITLE_COUNT);
+  } else {
+    const shift = extra.length ? seed % extra.length : 0;
+    const rotated = [...extra.slice(shift), ...extra.slice(0, shift)];
+    phrases = [...core, ...rotated].slice(0, TITLE_COUNT);
+  }
+  return phrases.map((phrase) => `${prefix}｜${phrase}`);
 }
 
 export function generateTitleCandidates(
@@ -91,29 +127,34 @@ export function generateTitleCandidates(
 ): string[] {
   const diaryTitles = diaryTitleOptions(post, persona, seed);
   const baseSeed = hashSeed(`${post.id}:${post.titleHint}:${seed}`);
-  const opener = pick(TITLE_OPENERS, baseSeed);
-  const ending = pick(TITLE_ENDINGS, baseSeed >>> 3);
   const core = phraseWithin(
     post.titleHint.replace(/^第\d+周(生活切片：|取舍｜|｜)?/, "").replace(/^.*?｜/, ""),
     12,
   );
-  const fallbackTitles = diaryTitles.length
-    ? diaryTitles
-    : [
-        clipTitle(post.titleHint),
-        core ? clipTitle(`${opener}｜${core}`) : "",
-        core ? clipTitle(`${core}，${ending}`) : "",
-        clipTitle(ending),
-      ];
-
-  const unique = fallbackTitles.filter(
-    (t, i, arr) => t.trim() && !isUnreadableTitle(t) && arr.indexOf(t) === i,
-  );
-  const list = unique.length ? unique : fallbackTitles.filter((t) => t.trim()).slice(0, 5);
+  const fallbackTitles: string[] = [];
+  const pushTitle = (title: string) => {
+    const text = title.trim();
+    if (!text || isUnreadableTitle(text) || fallbackTitles.includes(text)) return;
+    fallbackTitles.push(text);
+  };
+  if (diaryTitles.length) {
+    for (const title of diaryTitles) pushTitle(title);
+  } else {
+    pushTitle(clipTitle(post.titleHint));
+    for (let i = 0; fallbackTitles.length < TITLE_COUNT + 2 && i < TITLE_OPENERS.length; i++) {
+      const opener = pick(TITLE_OPENERS, baseSeed + i);
+      const ending = pick(TITLE_ENDINGS, baseSeed + i * 3);
+      if (core) pushTitle(clipTitle(`${opener}｜${core}`));
+      if (core) pushTitle(clipTitle(`${core}，${ending}`));
+      pushTitle(clipTitle(opener));
+      pushTitle(clipTitle(ending));
+    }
+  }
+  const list = fallbackTitles.slice(0, TITLE_COUNT);
 
   const pinned = selectedTitle?.trim();
-  if (!pinned || isUnreadableTitle(pinned)) return list.slice(0, 5);
-  return [pinned, ...list.filter((t) => t !== pinned)].slice(0, 5);
+  if (!pinned || isUnreadableTitle(pinned)) return list;
+  return [pinned, ...list.filter((t) => t !== pinned)].slice(0, TITLE_COUNT);
 }
 
 export function readableTitleOptions(
@@ -123,20 +164,24 @@ export function readableTitleOptions(
   savedIndex = 0,
 ): { titles: string[]; titleIndex: number; replaced: boolean } {
   const fresh = generateTitleCandidates(post, persona, 0);
-  const pool = saved?.length ? saved : fresh;
-  if (post.status === "published" || !pool.some(isUnreadableTitle)) {
-    const titleIndex = Math.min(Math.max(savedIndex, 0), Math.max(pool.length - 1, 0));
-    return { titles: pool, titleIndex, replaced: false };
-  }
+  const pool = (saved?.length ? saved : fresh).map((title) => title.trim()).filter(Boolean);
   const kept = pool.filter((title) => !isUnreadableTitle(title));
-  const titles = [...kept, ...fresh.filter((title) => !kept.includes(title))].slice(0, 5);
+  const titles: string[] = [];
+  for (const title of [...kept, ...fresh]) {
+    const text = title.trim();
+    if (!text || isUnreadableTitle(text) || titles.includes(text)) continue;
+    titles.push(text);
+    if (titles.length >= TITLE_COUNT) break;
+  }
   const selected = pool[savedIndex];
   const titleIndex =
     selected && titles.includes(selected) ? titles.indexOf(selected) : 0;
+  const replaced =
+    titles.length !== pool.length || titles.some((title, index) => title !== pool[index]);
   return {
-    titles: titles.length ? titles : fresh,
+    titles: titles.length ? titles : fresh.slice(0, TITLE_COUNT),
     titleIndex,
-    replaced: true,
+    replaced,
   };
 }
 
@@ -518,6 +563,38 @@ function buildEmotionBody(
   ].join("\n");
 }
 
+function buildDiaryBody(
+  post: CalendarPost,
+  persona: CreatorPersona,
+  title: string,
+  bits: string[],
+  seed: number,
+): string {
+  const facts = uniqueLines(bits.map((bit) => endSentence(stripPeriod(bit))));
+  const angleLine = endSentence(humanAngle(post.angle));
+  return [
+    buildHook(title, post, seed),
+    "",
+    buildIdentity(post, persona),
+    "",
+    "求职进度整理如下（历史已挂的就不再更新了）",
+    facts[0] || "这一个间隔里，还在推进的岗位没有新的结果。",
+    "",
+    "本周最新动向汇报",
+    "求职打怪：",
+    facts[1] || angleLine,
+    "",
+    "第二曲线：",
+    facts[2] || "这一篇没有新的第二曲线进展。",
+    "",
+    "成果：",
+    facts[3] || "成果还停在上一篇，没有新的数字。",
+    "",
+    "我的生活：",
+    facts[4] || "生活照常，没有为了凑章节去编一件事。",
+  ].join("\n");
+}
+
 function buildStoryBody(
   post: CalendarPost,
   persona: CreatorPersona,
@@ -525,6 +602,10 @@ function buildStoryBody(
   bits: string[],
   seed: number,
 ): string {
+  const diaryTitle = title.replace(/\s/g, "");
+  if (post.lane === "求职日记" || /^求职第?\d+天/.test(diaryTitle)) {
+    return buildDiaryBody(post, persona, title, bits, seed);
+  }
   const angleLine = humanAngle(post.angle);
   const scene = bits[0]
     ? endSentence(bits[0])

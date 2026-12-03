@@ -375,9 +375,11 @@ const NOTE_COVER_HEIGHT = 1440;
 export async function fitCoverToNoteSize(imageUrl: string): Promise<string> {
   const width = NOTE_COVER_WIDTH;
   const height = NOTE_COVER_HEIGHT;
-  const bitmap = await bitmapFromUrl(imageUrl);
+  const bitmap = await loadCoverSource(imageUrl);
   try {
-    if (bitmap.width === width && bitmap.height === height) return imageUrl;
+    if (bitmap.width === width && bitmap.height === height && imageUrl.startsWith("blob:")) {
+      return imageUrl;
+    }
 
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -388,7 +390,7 @@ export async function fitCoverToNoteSize(imageUrl: string): Promise<string> {
     const scale = Math.max(width / bitmap.width, height / bitmap.height);
     const dw = bitmap.width * scale;
     const dh = bitmap.height * scale;
-    ctx.drawImage(bitmap, (width - dw) / 2, (height - dh) / 2, dw, dh);
+    ctx.drawImage(bitmap.source, (width - dw) / 2, (height - dh) / 2, dw, dh);
 
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", 0.92),
@@ -421,7 +423,7 @@ export async function overlayCoverText(
 
   const width = options?.width ?? 1080;
   const height = options?.height ?? 1440;
-  const bitmap = await bitmapFromUrl(imageUrl);
+  const bitmap = await loadCoverSource(imageUrl);
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -435,7 +437,7 @@ export async function overlayCoverText(
   const scale = Math.max(width / bitmap.width, height / bitmap.height);
   const dw = bitmap.width * scale;
   const dh = bitmap.height * scale;
-  ctx.drawImage(bitmap, (width - dw) / 2, (height - dh) / 2, dw, dh);
+  ctx.drawImage(bitmap.source, (width - dw) / 2, (height - dh) / 2, dw, dh);
   bitmap.close();
 
   const fadeH = Math.round(height * 0.42);
@@ -494,10 +496,102 @@ export async function overlayCoverText(
   return URL.createObjectURL(blob);
 }
 
-async function bitmapFromUrl(url: string): Promise<ImageBitmap> {
-  const res = await fetch(url);
-  const blob = await res.blob();
-  return createImageBitmap(blob);
+type LoadedImage = {
+  width: number;
+  height: number;
+  source: CanvasImageSource;
+  close: () => void;
+};
+
+/** iOS Safari throws "Load failed" on fetch(data:) and sometimes fetch(blob:). */
+function dataUrlToBlob(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(",");
+  const meta = comma >= 0 ? dataUrl.slice(0, comma) : "";
+  const data = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  const mime = /data:([^;,]+)/.exec(meta)?.[1] || "image/jpeg";
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+function xhrBlob(url: string): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", url);
+    xhr.responseType = "blob";
+    xhr.onload = () => {
+      const blob = xhr.response as Blob;
+      if (blob && blob.size > 0) resolve(blob);
+      else reject(new Error("读取封面失败"));
+    };
+    xhr.onerror = () => reject(new Error("读取封面失败"));
+    xhr.send();
+  });
+}
+
+async function imageBlob(url: string): Promise<Blob> {
+  if (url.startsWith("data:")) return dataUrlToBlob(url);
+  if (url.startsWith("blob:")) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0) return blob;
+      }
+    } catch {
+      /* iOS Safari: fetch(blob:) throws Load failed. */
+    }
+    return xhrBlob(url);
+  }
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("读取封面失败");
+    const blob = await res.blob();
+    if (blob.size > 0) return blob;
+  } catch {
+    /* Cross-origin image hosts fail in the phone browser. */
+  }
+  return xhrBlob(url);
+}
+
+function htmlImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("读取封面失败"));
+    img.src = url;
+  });
+}
+
+async function loadCoverSource(url: string): Promise<LoadedImage> {
+  const blob = await imageBlob(url);
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        source: bitmap,
+        close: () => bitmap.close(),
+      };
+    } catch {
+      /* Some iOS versions reject createImageBitmap after a successful decode. */
+    }
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await htmlImage(objectUrl);
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      source: img,
+      close: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
 }
 
 function wrapLines(

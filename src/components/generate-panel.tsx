@@ -97,6 +97,14 @@ function keepEditableInView(el: HTMLElement) {
   window.setTimeout(align, 350);
 }
 
+function coverFailureText(err: unknown, fallback: string): string {
+  const message = err instanceof Error ? err.message : fallback;
+  if (/load failed|failed to fetch|networkerror/i.test(message)) {
+    return "图片已经生成，但手机浏览器没有读入这张图。请再点一次生成封面。";
+  }
+  return message || fallback;
+}
+
 function CopyBtn({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -813,7 +821,7 @@ export function GeneratePanel({
         const url = await composeTypographicCover(parseCoverBrief(userPrompt));
         await showGeneratedCover(post.id, url);
       } catch (err) {
-        setGenError(err instanceof Error ? err.message : "封面排版失败");
+        setGenError(coverFailureText(err, "封面排版失败"));
       } finally {
         setBusy(false);
       }
@@ -847,7 +855,7 @@ export function GeneratePanel({
       }
       await showGeneratedCover(post.id, url);
     } catch (err) {
-      setGenError(err instanceof Error ? err.message : "生图失败");
+      setGenError(coverFailureText(err, "生图失败"));
     } finally {
       setBusy(false);
     }

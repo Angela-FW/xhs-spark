@@ -32,6 +32,7 @@ import {
   rewriteCollidingPlannedPosts,
   rebuildCalendarFromPersona,
   rollUnpublishedSchedule,
+  assignDiarySeries,
   assignPostCollection,
   createNoteCollection,
   deleteNoteCollection,
@@ -232,6 +233,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    setState((current) => assignDiarySeries(current));
+  }, [hydrated, state]);
 
   // Roll unpublished schedule when the local day changes (tab focus / midnight).
   useEffect(() => {

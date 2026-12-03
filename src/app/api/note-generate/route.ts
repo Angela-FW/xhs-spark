@@ -36,6 +36,8 @@ type NoteGenerateBody = {
   series?: {
     name?: string;
     earlier?: { title?: string; excerpt?: string }[];
+    sections?: string[];
+    openRoles?: string[];
   };
   /** Inspiration inbox items not yet attached to this note. */
   inbox?: string[];
@@ -143,13 +145,29 @@ export async function POST(req: Request) {
           if (note.excerpt) lines.push(`已写：${note.excerpt}`);
           return lines.join("\n");
         }),
-      ].join("\n")
+        series.sections?.length
+          ? [
+              "【必须沿用的章节】这是求职日记的下一篇。先写一段开篇（求职第几天，以及这一个间隔里的状态），然后按下面顺序写。章节名用这些原词，不要增删，不要合并成一篇没有章节的散文：",
+              ...series.sections.map((section, index) => `${index + 1}. ${section}`),
+              "「求职进度」里每一条写成「岗位名：状态。详情：…」。前面已经写明挂掉的岗位不要再列。还在进行的岗位只更新新状态。",
+              series.openRoles?.length
+                ? `上一篇还在记录的岗位（用来衔接，不要原样抄）：\n${series.openRoles.join("\n")}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
     : "";
 
   const jobRhythm = contentMix === "job" || contentMix === "career";
   const rhythm = preserveUserEdit
     ? []
-    : jobRhythm
+    : series?.sections?.length
+      ? ["节奏：按【必须沿用的章节】分段，短句换行。不要改成没有章节的三段式范文。"]
+      : jobRhythm
       ? [
           "节奏参考（只学换行和具体，不要抄情节，更不要用下面的情节替换用户事实或人设）：",
           "又过了一周，投递还是这个节奏。",
@@ -188,12 +206,16 @@ export async function POST(req: Request) {
       : "6. 必须写满 550～900 字。每一句都要写完，不能停在半个词或半个数字上，也不要把标题从中间截断后当成正文开头。专有名词可保留英文（AI Agent、PM、JD）。可用 0～3 个 emoji 做小节标记（如 💡✨），不要堆。",
     preserveUserEdit
       ? "7. 正文是用户已经亲手改过的成稿。必须原样保留用户的句子、换行和段落顺序。禁止换开头，禁止重排，禁止换成另一篇。只把【补充当下情况】里尚未写过的事实，用同样的口气补进最合适的位置。用户写过的句子不要改词。"
-      : "7. 若给了上一版正文：换开头和段落顺序，但【补充当下情况】【灵感素材】以及上一版里已经用上的这些事实，一条都不能丢。",
-    preserveUserEdit ? null : formatRule(format, contentMix),
+      : series?.sections?.length
+        ? "7. 若给了上一版正文：章节顺序不要换。可以换每节里的句子，但【补充当下情况】【灵感素材】以及上一版已经用上的这些事实，一条都不能丢。"
+        : "7. 若给了上一版正文：换开头和段落顺序，但【补充当下情况】【灵感素材】以及上一版里已经用上的这些事实，一条都不能丢。",
+    preserveUserEdit || series?.sections?.length ? null : formatRule(format, contentMix),
     series
       ? preserveUserEdit
         ? "9. 【同合集已写内容】只用来避免和前文矛盾。不得因此改写用户已经写好的句子。"
-        : "9. 若给了【同合集已写内容】：这是该合集的后续篇。口吻和已经发生的事实要接得上，不要把前面的场景再讲一遍，也不要推翻前面的说法。合集里没有、本篇素材也没有的新经历不要编。补充当下情况和灵感素材仍然优先。"
+        : series.sections?.length
+          ? "9. 若给了【必须沿用的章节】：正文必须按那些章节写，章节名保持原词。口吻接上前文，不要把前面的场景再讲一遍，也不要编合集和素材里没有的面试、offer 或数字。补充当下情况和灵感素材写进对应章节。"
+          : "9. 若给了【同合集已写内容】：这是该合集的后续篇。口吻和已经发生的事实要接得上，不要把前面的场景再讲一遍，也不要推翻前面的说法。合集里没有、本篇素材也没有的新经历不要编。补充当下情况和灵感素材仍然优先。"
       : null,
     ...rhythm,
   ]
