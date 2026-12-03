@@ -49,6 +49,8 @@ async function callKolors(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
+      // Visible "AI生成" stamp. Covers are cropped and sometimes composited after this call.
+      "X-Enable-Watermark": "0",
     },
     body: JSON.stringify(payload),
   });
