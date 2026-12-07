@@ -1,6 +1,10 @@
 import { hasCfTextCreds, runCfText } from "@/lib/cf-text";
 import type { CoverDistillInput } from "@/lib/cover-scene";
-import { userPromptIgnoresNoteTopic } from "@/lib/cover-scene";
+import {
+  resolveCoverVisualPrompt,
+  stripIgnoreNoteInstructions,
+  userPromptIgnoresNoteTopic,
+} from "@/lib/cover-scene";
 
 function clip(value: string | undefined, max: number): string {
   return (value || "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -111,4 +115,27 @@ export async function distillCoverPromptWithLlm(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Visual line for one note: title, body, and the user's image prompt. */
+export async function noteCoverVisual(input: CoverDistillInput): Promise<string> {
+  const typed = (input.userPrompt || "").trim();
+  if (typed && userPromptIgnoresNoteTopic(typed)) {
+    return stripIgnoreNoteInstructions(typed) || typed;
+  }
+  const fallback = resolveCoverVisualPrompt({ ...input, userPrompt: typed });
+  const translated = await distillCoverPromptWithLlm({ ...input, userPrompt: typed });
+  return [translated || fallback, typed].filter(Boolean).join(", ");
+}
+
+/** Keep the previous series cover's look, then apply this note's picture. */
+export function seriesCoverVisual(visual: string): string {
+  return [
+    "同一系列的下一张封面",
+    "沿用参考图的配色、版式、人物和画风",
+    "按这一篇笔记改画面里的物品和场景",
+    visual,
+  ]
+    .filter(Boolean)
+    .join("，");
 }

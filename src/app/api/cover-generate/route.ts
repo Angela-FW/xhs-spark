@@ -1,13 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { distillCoverPromptWithLlm } from "@/lib/cover-distill-server";
+import { noteCoverVisual } from "@/lib/cover-distill-server";
 import { buildCoverImagePrompt } from "@/lib/cover-prompt";
 import { kolorsErrorMessage, kolorsImageBase64, runKolors } from "@/lib/cover-kolors";
 import { missingSiliconflowKeyMessage, resolveSiliconflowKey } from "@/lib/cover-server";
-import {
-  resolveCoverVisualPrompt,
-  stripIgnoreNoteInstructions,
-  userPromptIgnoresNoteTopic,
-} from "@/lib/cover-scene";
 import { requireUserForAi } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
@@ -68,16 +63,7 @@ export async function POST(req: NextRequest) {
       stage: body.stage,
       voice: body.voice,
     };
-    const typed = (body.userPrompt || "").trim();
-    let prompt: string;
-    if (typed && userPromptIgnoresNoteTopic(typed)) {
-      prompt = buildCoverImagePrompt(stripIgnoreNoteInstructions(typed) || typed);
-    } else {
-      const fallback = resolveCoverVisualPrompt(distillInput);
-      const translated = await distillCoverPromptWithLlm(distillInput);
-      const merged = [translated || fallback, typed].filter(Boolean).join(", ");
-      prompt = buildCoverImagePrompt(merged);
-    }
+    const prompt = buildCoverImagePrompt(await noteCoverVisual(distillInput));
     if (!prompt) return jsonError("需要 prompt", 400);
 
     const apiKey = resolveSiliconflowKey(

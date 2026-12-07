@@ -68,7 +68,9 @@ async function blobFromUrl(url: string): Promise<Blob> {
   if (typeof document === "undefined") throw new Error("读取封面失败");
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = "anonymous";
+    if (!url.startsWith("blob:") && !url.startsWith("data:")) {
+      img.crossOrigin = "anonymous";
+    }
     img.onload = () => {
       const canvas = document.createElement("canvas");
       canvas.width = img.naturalWidth || img.width;

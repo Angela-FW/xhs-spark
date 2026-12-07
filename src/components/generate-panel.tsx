@@ -17,12 +17,19 @@ import {
   formatFullNote,
   type GeneratedNote,
 } from "@/lib/note-gen";
-import { earlierNotesInCollection } from "@/lib/collection-series";
+import {
+  earlierNotesInCollection,
+  latestEarlierCoverPost,
+} from "@/lib/collection-series";
+import { collectDiaryCoverFacts, composeDiarySeriesCover } from "@/lib/diary-cover";
+import {
+  collectRestartCoverFacts,
+  composeRestartSeriesCover,
+  coverSeriesKind,
+} from "@/lib/restart-cover";
 import { generateNoteBodyForPost } from "@/lib/note-ai";
 import { reflectPersonaFromNotes } from "@/lib/persona-reflect";
-import {
-  generateCoverImage,
-} from "@/lib/cover-image";
+import { generateCoverFromSeries, generateCoverImage } from "@/lib/cover-image";
 import {
   loadCoverImageUrl,
   persistCoverImage,
@@ -563,16 +570,21 @@ export function GeneratePanel({
     return task;
   }
 
-  async function showGeneratedCover(postId: string, url: string) {
-    const blob = await readCoverBlob(url);
-    coverBlobRef.current = blob;
+  async function showGeneratedCover(postId: string, url: string, knownBlob?: Blob) {
     coverCloudOkRef.current = false;
     if (resultUrlRef.current?.startsWith("blob:") && resultUrlRef.current !== url) {
       URL.revokeObjectURL(resultUrlRef.current);
     }
     resultUrlRef.current = url;
     setResultUrl(url);
-    void rememberCover(postId, url);
+    try {
+      const blob = knownBlob ?? (await readCoverBlob(url));
+      coverBlobRef.current = blob;
+      void rememberCover(postId, url);
+    } catch (err) {
+      console.error("read generated cover", err);
+      setGenError("封面已经生成，显示在下面。若离开页面后丢了，再点一次生成封面。");
+    }
   }
 
   async function persistAndClose(opts?: { requireCloud?: boolean }) {
@@ -803,7 +815,7 @@ export function GeneratePanel({
     if (!(await requireAuth())) return;
     setGenError(null);
 
-    const userPrompt = coverPrompt.trim();
+    const userPrompt = coverPromptRef.current.trim();
     persistDraft();
     if (!userPrompt && !note?.body && !selectedTitle) {
       setGenError("请先生成正文，或填写提示词");
@@ -815,7 +827,77 @@ export function GeneratePanel({
       selectedTitle || post.titleHint,
     );
 
-    if (shouldUseLocalTypographicCover(userPrompt)) {
+    const collectionName =
+      (state.collections ?? []).find((item) => item.id === post.collectionId)?.name || "";
+    const seriesKind = coverSeriesKind(
+      post,
+      selectedTitle || post.titleHint,
+      collectionName,
+      userPrompt,
+    );
+    if (seriesKind === "diary") {
+      setBusy(true);
+      try {
+        const facts = collectDiaryCoverFacts({
+          post,
+          posts: state.posts,
+          persona: state.persona,
+          title: selectedTitle || post.titleHint,
+          body: note?.body || "",
+          extra: draftExtra,
+          coverPrompt: userPrompt,
+        });
+        const made = await composeDiarySeriesCover(facts);
+        await showGeneratedCover(post.id, made.url, made.blob);
+      } catch (err) {
+        setGenError(coverFailureText(err, "封面排版失败"));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (seriesKind === "restart") {
+      setBusy(true);
+      try {
+        const facts = collectRestartCoverFacts({
+          persona: state.persona,
+          title: selectedTitle || post.titleHint,
+          body: note?.body || "",
+          extra: draftExtra,
+          coverPrompt: userPrompt,
+        });
+        const url = await composeRestartSeriesCover(facts);
+        await showGeneratedCover(post.id, url);
+      } catch (err) {
+        setGenError(coverFailureText(err, "封面排版失败"));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    const referencePost =
+      seriesKind === "free" ? latestEarlierCoverPost(post, state.posts) : null;
+    let seriesBlob: Blob | null = null;
+    if (referencePost) {
+      setBusy(true);
+      try {
+        const refUrl = await loadCoverImageUrl(referencePost.id);
+        if (refUrl) {
+          try {
+            seriesBlob = await readCoverBlob(refUrl);
+          } finally {
+            if (refUrl.startsWith("blob:")) URL.revokeObjectURL(refUrl);
+          }
+        }
+      } catch (err) {
+        console.error("series cover", err);
+      }
+      if (!seriesBlob) setBusy(false);
+    }
+
+    if (!seriesBlob && shouldUseLocalTypographicCover(userPrompt)) {
       setBusy(true);
       try {
         const url = await composeTypographicCover(parseCoverBrief(userPrompt));
@@ -830,6 +912,7 @@ export function GeneratePanel({
 
     const creds = toCoverCredentials(loadCoverKeys());
     if (!hasUsableCoverKeys(creds) && !localEnvReady) {
+      setBusy(false);
       setPendingCoverSeed(nextSeed ?? null);
       setKeysModalOpen(true);
       return;
@@ -840,14 +923,17 @@ export function GeneratePanel({
     setBusy(true);
 
     try {
-      let url = await generateCoverImage(post, {
+      const coverOptions = {
         seed: useSeed,
         title: selectedTitle || post.titleHint,
         noteBody: note?.body,
         userPrompt: userPrompt || undefined,
         persona: state.persona,
         credentials: creds,
-      });
+      };
+      let url = seriesBlob
+        ? await generateCoverFromSeries(post, seriesBlob, coverOptions)
+        : await generateCoverImage(post, coverOptions);
       if (textReq.lines.length > 0) {
         const withText = await overlayCoverText(url, textReq.lines);
         if (withText !== url && url.startsWith("blob:")) URL.revokeObjectURL(url);
@@ -883,6 +969,13 @@ export function GeneratePanel({
       </div>
     );
   }
+
+  const seriesKind = coverSeriesKind(
+    post,
+    selectedTitle || post.titleHint,
+    (state.collections ?? []).find((item) => item.id === post.collectionId)?.name || "",
+    coverPrompt,
+  );
 
   return (
     <div className="space-y-4">
@@ -1239,6 +1332,7 @@ export function GeneratePanel({
             id="cover-prompt"
             value={coverPrompt}
             onChange={(e) => {
+              coverPromptRef.current = e.target.value;
               setCoverPrompt(e.target.value);
               schedulePersistDraft();
             }}
@@ -1248,7 +1342,15 @@ export function GeneratePanel({
             placeholder={coverPromptPlaceholderForPersona(state.persona)}
           />
           <p className="text-xs text-[var(--ink-soft)]">
-            默认会结合当前标题和正文出图；这里用来改风格或补充画面。只有写明「不要按正文/标题」时，才只按这段出图。
+            {seriesKind === "diary"
+              ? "求职日记封面固定为同一版式：淡紫底、引号、绿色数字。这里按行写的数字会盖过正文，例如「沟通：1681」「已面：20（挂9过9未知2）」。小字写成「小字改成：38岁产品经理求职日记」。"
+              : seriesKind === "restart"
+                ? "重启笔记封面固定为同一版式：窗边插画、托腮、绿色数字、紫色下划线、左侧清单、底部落款。天数、两行标题、清单和旁白从标题和正文里取。要改字就按行写在这里，版式不变。例如：76天 / 用WorkBuddy / 重建生活秩序 / 规划任务、管理日程、专注目标、享受生活 / 更有条理的生活从这里开始~"
+                : latestEarlierCoverPost(post, state.posts)
+                  ? "这篇在合集里。会先沿用同系列已有封面的配色和版式，再按标题、正文和这里的提示词改这一张。"
+                  : post.collectionId
+                    ? "这篇在合集里，系列还没有封面。这一张按标题、正文和提示词来画，之后同系列会沿用它。"
+                    : "按标题、正文和这里的提示词出图。这里用来改风格或补充画面。只有写明「不要按正文/标题」时，才只按这段出图。"}
           </p>
         </div>
 

@@ -54,8 +54,22 @@ function clip(input: string, max: number): string {
   return Array.from(input.trim()).slice(0, max).join("");
 }
 
+function noteCorpus(note: PlannedNote): string {
+  return [note.titleHint, ...(note.draft?.titles ?? []), note.draft?.body || ""]
+    .join(" ")
+    .replace(/\s/g, "");
+}
+
 function lastTitle(ctx: LaneContext): string {
   return ctx.earlierInLane[ctx.earlierInLane.length - 1]?.titleHint || "还没有";
+}
+
+/** The note this lane must continue: latest published, otherwise latest draft. */
+function latestProgress(notes: PlannedNote[]): PlannedNote | null {
+  const real = notes.filter(
+    (note) => note.status === "published" || note.status === "drafted",
+  );
+  return real[real.length - 1] ?? null;
 }
 
 /** Lines the user actually wrote. Order is the order later notes consume them. */
@@ -79,24 +93,30 @@ export function personaSubjects(persona: CreatorPersona): string[] {
   return out;
 }
 
-function mentioned(title: string, subject: string): boolean {
+function mentioned(note: PlannedNote | string, subject: string): boolean {
   const key = subject.replace(/\s/g, "").slice(0, 8);
   if (key.length < 2) return false;
-  return title.replace(/\s/g, "").includes(key);
+  const haystack = typeof note === "string" ? note.replace(/\s/g, "") : noteCorpus(note);
+  return haystack.includes(key);
 }
 
 function takeSubject(
   persona: CreatorPersona,
   earlier: PlannedNote[],
   laneLabel: string,
+  laneNotes: PlannedNote[] = [],
 ): { text: string; continued: boolean } {
+  const progressed =
+    laneLabel === "求职日记" &&
+    (latestProgress(laneNotes) != null || maxDiaryDay(earlier) > 0);
+  if (progressed) return { text: "往后", continued: true };
   const brief = columnBrief(persona, laneLabel);
   if (brief) {
-    const used = earlier.some((post) => mentioned(post.titleHint, brief));
+    const used = earlier.some((post) => mentioned(post, brief));
     return { text: brief, continued: used };
   }
   const lines = personaSubjects(persona);
-  const fresh = lines.filter((line) => !earlier.some((post) => mentioned(post.titleHint, line)));
+  const fresh = lines.filter((line) => !earlier.some((post) => mentioned(post, line)));
   if (fresh[0]) return { text: fresh[0], continued: false };
   const base = lines[earlier.length % Math.max(lines.length, 1)] || persona.stage || persona.name || "这一程";
   return { text: base, continued: true };
@@ -365,16 +385,22 @@ function angleFor(
 ): string {
   const brief = columnBrief(ctx.persona, lane.label);
   const rules = standingRules(ctx.persona, lane.label);
+  const anchor = latestProgress(ctx.earlierInLane);
   const move = brief
     ? `按你写的：「${clip(brief, 48)}」${continued ? "。这一篇只写这段新发生的，不重讲。" : "。"}`
-    : continued
-      ? `「${clip(subject, 24)}」已经写过，这一篇只写它的下一步，不要重讲。`
-      : `这篇用你写的事实：「${clip(subject, 24)}」。`;
+    : subject === "往后"
+      ? "这一篇只写上一条日记之后新发生的事，不回到更早的阶段。"
+      : continued
+        ? `「${clip(subject, 24)}」已经写过，这一篇只写它的下一步，不要重讲。`
+        : `这篇用你写的事实：「${clip(subject, 24)}」。`;
+  const follow = anchor
+    ? `接${anchor.status === "published" ? "已发布" : "已写好"}的「${clip(anchor.titleHint, 18)}」往后写。只写它之后的进展，不要再开一条和它平行的选题。`
+    : `接上一篇「${clip(lastTitle(ctx), 18)}」。`;
   return [
     `${lane.label}：${lane.role}`,
     move,
     rules ? `同时遵守：${clip(rules, 80)}。` : `口气照你写的：${clip(voiceLine(ctx.persona), 40)}。`,
-    `接上一篇「${clip(lastTitle(ctx), 18)}」。`,
+    follow,
   ].join("");
 }
 
@@ -392,7 +418,7 @@ function routePrompt(
     `阶段：${persona.stage || "还没写"}`,
     `背景：${persona.background || "还没写"}`,
     subjects.length
-      ? `当前原话，按顺序取用，已经出现在标题里的跳过：\n${subjects.map((line) => `- ${line}`).join("\n")}`
+      ? `当前原话，按顺序取用，已经出现在标题或正文里的跳过：\n${subjects.map((line) => `- ${line}`).join("\n")}`
       : "用户还没写下具体题材。用阶段和背景往下写，不要编一套样板故事。",
     ...lanes
       .filter((lane) => lane.cadenceDays)
@@ -446,7 +472,7 @@ export function diarySubtitles(
     if (!phrase || out.includes(phrase)) continue;
     if (isScheduleRule(phrase) || isColumnCatalog(phrase) || columnHits(phrase) > 0) continue;
     if (/求职第?\d+天/.test(phrase)) continue;
-    if (earlier.some((post) => mentioned(post.titleHint, phrase))) continue;
+    if (earlier.some((post) => mentioned(post, phrase))) continue;
     out.push(phrase);
   }
   return out;
@@ -505,6 +531,12 @@ function resignPlanner(persona: CreatorPersona): PersonaPlanner {
           ? nextDiaryDay(ctx.earlier, every, ctx.diaryFloor ?? 0)
           : jobDay(ctx);
         const prefix = `求职第${day}天`;
+        const progressed =
+          latestProgress(ctx.earlierInLane) != null || maxDiaryDay(ctx.earlier) > 0;
+        if (progressed) {
+          const title = `${prefix}｜往后`;
+          return Array.from(title).length <= 20 ? title : prefix;
+        }
         return diaryTitle(prefix, ctx.persona, ctx.earlier, subject);
       },
     },
@@ -828,7 +860,7 @@ export function topicForLane(
   ctx: LaneContext,
 ): { title: string; angle: string } {
   const earlier = ctx.earlier?.length ? ctx.earlier : ctx.earlierInLane;
-  const subject = takeSubject(ctx.persona, earlier, lane.label);
+  const subject = takeSubject(ctx.persona, earlier, lane.label, ctx.earlierInLane);
   const insight = takeInsight(ctx, lane.pillar);
   // A long inspiration steers the angle. Only a short clause may become the title.
   const insightLine = insight ? calendarTitle(insight.text, 16) : "";

@@ -113,6 +113,24 @@ function diaryOutline(earlierPosts: CalendarPost[]): {
  * Notes already placed earlier in this collection.
  * Later notes are ignored so a new installment continues forward.
  */
+/** Closest earlier note in this collection that already has a cover. */
+export function latestEarlierCoverPost(
+  post: CalendarPost,
+  posts: CalendarPost[],
+): CalendarPost | null {
+  if (!post.collectionId) return null;
+  const earlier = posts
+    .filter(
+      (item) =>
+        item.id !== post.id &&
+        item.collectionId === post.collectionId &&
+        item.draft?.hasCover &&
+        isBefore(post, item),
+    )
+    .sort((a, b) => b.week - a.week || b.indexInWeek - a.indexInWeek);
+  return earlier[0] ?? null;
+}
+
 export function earlierNotesInCollection(
   post: CalendarPost,
   posts: CalendarPost[],

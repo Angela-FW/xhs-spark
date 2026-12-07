@@ -182,6 +182,76 @@ export async function generateCoverImage(
   return fitCoverToNoteSize(await parseImageResponse(res));
 }
 
+/**
+ * Img2img from an earlier cover in the same series.
+ * The reference keeps the series look; title, body, and the image prompt change this frame.
+ */
+export async function generateCoverFromSeries(
+  post: CalendarPost,
+  reference: Blob,
+  options?: {
+    seed?: number;
+    title?: string;
+    noteBody?: string;
+    userPrompt?: string;
+    persona?: Pick<
+      CreatorPersona,
+      | "presetId"
+      | "contentMix"
+      | "name"
+      | "background"
+      | "audience"
+      | "stage"
+      | "voice"
+    >;
+    credentials?: CoverCredentials;
+    signal?: AbortSignal;
+  },
+): Promise<string> {
+  const typed = (options?.userPrompt ?? "").trim();
+  const ignoreTopic = userPromptIgnoresNoteTopic(typed);
+  const title = options?.title || post.titleHint;
+  const file = new File([reference], "series-cover.jpg", {
+    type: reference.type || "image/jpeg",
+  });
+  const compressed = await compressImageFile(file, 1024, 0.85);
+  const form = new FormData();
+  form.append("image", compressed, compressed.name || "series-cover.jpg");
+  form.append("series", "1");
+  form.append("title", ignoreTopic ? "" : title);
+  form.append("noteBody", ignoreTopic ? "" : options?.noteBody || "");
+  form.append("angle", ignoreTopic ? "" : post.angle || "");
+  if (typed) form.append("userPrompt", typed);
+  form.append("presetId", options?.persona?.presetId || "");
+  form.append("contentMix", options?.persona?.contentMix || "");
+  form.append("format", post.format || "");
+  form.append("personaName", options?.persona?.name || "");
+  form.append("background", options?.persona?.background || "");
+  form.append("audience", options?.persona?.audience || "");
+  form.append("stage", options?.persona?.stage || "");
+  form.append("voice", options?.persona?.voice || "");
+  const seed =
+    options?.seed ?? hashSeed(`${post.id}:series:${title.slice(0, 24)}`);
+  form.append("seed", String(seed));
+  if (options?.credentials?.siliconflowKey) {
+    form.append("apiKey", options.credentials.siliconflowKey);
+  }
+
+  const headers: HeadersInit = await withAuthHeaders();
+  if (options?.credentials?.siliconflowKey) {
+    (headers as Record<string, string>)["x-siliconflow-key"] =
+      options.credentials.siliconflowKey;
+  }
+
+  const res = await fetch("/api/cover-edit", {
+    method: "POST",
+    headers,
+    body: form,
+    signal: options?.signal,
+  });
+  return fitCoverToNoteSize(await parseImageResponse(res));
+}
+
 /** Upload a local reference file for Kolors img2img (user's own key). */
 export async function editCoverFromFile(
   post: CalendarPost,

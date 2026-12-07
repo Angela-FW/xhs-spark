@@ -1822,12 +1822,14 @@ export function setPostPublishStatus(
   today = todayLocal(),
 ): AppState {
   if (status === "published") {
-    return rollUnpublishedSchedule(
-      updatePost(state, postId, {
-        status,
-        publishedAt: today,
-      }),
-      today,
+    return rewriteCollidingPlannedPosts(
+      rollUnpublishedSchedule(
+        updatePost(state, postId, {
+          status,
+          publishedAt: today,
+        }),
+        today,
+      ),
     );
   }
   return rollUnpublishedSchedule(
