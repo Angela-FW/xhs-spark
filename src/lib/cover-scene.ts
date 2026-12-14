@@ -15,6 +15,8 @@ export type CoverDistillInput = {
   audience?: string;
   stage?: string;
   voice?: string;
+  /** Continuing a series cover: keep the reference medium, don't restyle as a snapshot. */
+  seriesLook?: boolean;
 };
 
 type Rule = { test: RegExp; value: string };

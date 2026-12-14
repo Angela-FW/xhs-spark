@@ -19,14 +19,10 @@ import {
 } from "@/lib/note-gen";
 import {
   earlierNotesInCollection,
-  latestEarlierCoverPost,
+  firstSeriesCoverPost,
 } from "@/lib/collection-series";
 import { collectDiaryCoverFacts, composeDiarySeriesCover } from "@/lib/diary-cover";
-import {
-  collectRestartCoverFacts,
-  composeRestartSeriesCover,
-  coverSeriesKind,
-} from "@/lib/restart-cover";
+import { coverSeriesKind, RESTART_SERIES_PLATE } from "@/lib/restart-cover";
 import { generateNoteBodyForPost } from "@/lib/note-ai";
 import { reflectPersonaFromNotes } from "@/lib/persona-reflect";
 import { generateCoverFromSeries, generateCoverImage } from "@/lib/cover-image";
@@ -186,6 +182,7 @@ export function GeneratePanel({
   const resultUrlRef = useRef(resultUrl);
   const persistTimerRef = useRef<number>(0);
   const editorDirtyRef = useRef(false);
+  const editGenRef = useRef(0);
   const bodyTouchedRef = useRef(false);
   const appliedExtraRef = useRef("");
   const snapshotRef = useRef<() => OpenEditorSnapshot | null>(() => null);
@@ -378,7 +375,11 @@ export function GeneratePanel({
           void flushPlannerCloud(drafted);
         }
         if (result.source === "ai") {
-          const followed = series ? `，并接上合集「${series.name}」` : "";
+          const followed = series?.sections?.length
+            ? `，并沿用「${series.name}」的章节`
+            : series
+              ? `，并接上合集「${series.name}」`
+              : "";
           setBodyHint(
             result.attempts > 1
               ? `已用模型生成（第 ${result.attempts} 次成功）${followed}`
@@ -398,6 +399,56 @@ export function GeneratePanel({
     // Only reload the editor when switching notes. Cloud/persona object
     // identity changes must not reset caret, selection, or in-progress edits.
   }, [post?.id]);
+
+  const incomingDraftKey = post?.draft
+    ? [
+        post.draft.editedAt ?? "",
+        post.draft.body,
+        String(post.draft.titleIndex ?? 0),
+        post.draft.extra ?? "",
+        post.draft.coverPrompt ?? "",
+        post.draft.userEdited ? "1" : "0",
+        (post.draft.titles ?? []).join("\0"),
+        (post.draft.tags ?? []).join("\0"),
+      ].join("\u001f")
+    : "";
+
+  // Another device saved this note. Show that text unless this device is mid-edit.
+  useEffect(() => {
+    if (!post?.draft || editorDirtyRef.current || bodyBusy) return;
+    const draft = post.draft;
+    const titles = draft.titles?.length ? draft.titles : null;
+    setNote((prev) => {
+      if (!prev) return prev;
+      const nextTitles = titles ?? prev.titles;
+      const nextTags = draft.tags ?? prev.tags;
+      const sameBody = prev.body === draft.body;
+      const sameTitles =
+        prev.titles.length === nextTitles.length &&
+        prev.titles.every((title, index) => title === nextTitles[index]);
+      const sameTags =
+        prev.tags.length === nextTags.length &&
+        prev.tags.every((tag, index) => tag === nextTags[index]);
+      if (sameBody && sameTitles && sameTags) return prev;
+      const next = { ...prev, body: draft.body, titles: nextTitles, tags: nextTags };
+      noteRef.current = next;
+      return next;
+    });
+    const nextTitleIndex = draft.titleIndex ?? 0;
+    setTitleIndex(nextTitleIndex);
+    titleIndexRef.current = nextTitleIndex;
+    const nextExtra = draft.extra ?? "";
+    if (nextExtra !== draftExtraRef.current) {
+      draftExtraRef.current = nextExtra;
+      setDraftExtra(nextExtra);
+    }
+    const nextCoverPrompt = draft.coverPrompt ?? "";
+    if (nextCoverPrompt !== coverPromptRef.current) {
+      coverPromptRef.current = nextCoverPrompt;
+      setCoverPrompt(nextCoverPrompt);
+    }
+    bodyTouchedRef.current = Boolean(draft.userEdited);
+  }, [post, incomingDraftKey, bodyBusy]);
 
   useEffect(() => {
     setCoverPrompt(post?.draft?.coverPrompt ?? "");
@@ -437,38 +488,40 @@ export function GeneratePanel({
     const current = postRef.current;
     if (!current || current.status === "published") return null;
     const currentNote = noteRef.current;
-    const extra = draftExtraRef.current.trim() || undefined;
-    const coverPromptValue = coverPromptRef.current.trim() || undefined;
+    const dirty = editorDirtyRef.current;
     const noteBody = currentNote?.body ?? "";
-    const body =
-      editorDirtyRef.current || noteBody.trim()
-        ? noteBody
-        : (current.draft?.body ?? "");
-    const titles = currentNote?.titles?.length
-      ? currentNote.titles
-      : current.draft?.titles?.length
-        ? current.draft.titles
-        : [current.titleHint];
-    const titleIndex = currentNote
-      ? titleIndexRef.current
-      : (current.draft?.titleIndex ?? 0);
-    const tags = currentNote?.tags ?? current.draft?.tags ?? [];
+    const body = dirty ? noteBody : (current.draft?.body ?? noteBody);
+    const titles =
+      dirty && currentNote?.titles?.length
+        ? currentNote.titles
+        : current.draft?.titles?.length
+          ? current.draft.titles
+          : [current.titleHint];
+    const titleIndex =
+      dirty && currentNote
+        ? titleIndexRef.current
+        : (current.draft?.titleIndex ?? 0);
+    const tags =
+      dirty && currentNote ? currentNote.tags : (current.draft?.tags ?? currentNote?.tags ?? []);
+    const extraValue = dirty ? draftExtraRef.current : (current.draft?.extra ?? "");
+    const coverValue = dirty ? coverPromptRef.current : (current.draft?.coverPrompt ?? "");
     const meaningful =
-      editorDirtyRef.current ||
+      dirty ||
       Boolean(body.trim()) ||
-      Boolean(extra) ||
-      Boolean(coverPromptValue) ||
+      Boolean(extraValue.trim()) ||
+      Boolean(coverValue.trim()) ||
       Boolean(current.draft);
     if (!meaningful) return null;
     return {
       postId: current.id,
+      dirty,
       draft: {
         titles,
         titleIndex,
         body,
         tags,
-        extra: draftExtraRef.current,
-        coverPrompt: coverPromptRef.current,
+        extra: extraValue,
+        coverPrompt: coverValue,
         hasCover:
           Boolean(resultUrlRef.current) || Boolean(current.draft?.hasCover),
         coverUpdatedAt: current.draft?.coverUpdatedAt,
@@ -482,6 +535,7 @@ export function GeneratePanel({
     const current = postRef.current;
     const snap = snapshotRef.current();
     if (!current || !snap) return;
+    const gen = editGenRef.current;
     const draft = snap.draft;
     const extra = draft.extra?.trim() || undefined;
     const coverPromptValue = draft.coverPrompt?.trim() || undefined;
@@ -502,12 +556,14 @@ export function GeneratePanel({
         prevTags.length === draft.tags.length &&
         prevTags.every((t, i) => t === draft.tags[i])
       ) {
+        if (editGenRef.current === gen) editorDirtyRef.current = false;
         return;
       }
     }
     const next = saveDraftRef.current(current.id, draft);
     const saved = next.posts.find((p) => p.id === current.id);
     if (saved) postRef.current = saved;
+    if (editGenRef.current === gen) editorDirtyRef.current = false;
     void flushPlannerCloud(next);
     return next;
   }, []);
@@ -518,6 +574,8 @@ export function GeneratePanel({
   }, []);
 
   function schedulePersistDraft() {
+    editGenRef.current += 1;
+    editorDirtyRef.current = true;
     window.clearTimeout(persistTimerRef.current);
     persistTimerRef.current = window.setTimeout(() => persistDraft(), 500);
   }
@@ -669,7 +727,12 @@ export function GeneratePanel({
   function updateBody(value: string) {
     editorDirtyRef.current = true;
     bodyTouchedRef.current = true;
-    setNote((prev) => (prev ? { ...prev, body: value } : prev));
+    setNote((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, body: value };
+      noteRef.current = next;
+      return next;
+    });
     schedulePersistDraft();
   }
 
@@ -742,7 +805,11 @@ export function GeneratePanel({
       const savedPost = savedState.posts.find((item) => item.id === post.id);
       if (savedPost) postRef.current = savedPost;
       const followed =
-        series && result.source === "ai" ? `，并接上合集「${series.name}」` : "";
+        series?.sections?.length && result.source === "ai"
+          ? `，并沿用「${series.name}」的章节`
+          : series && result.source === "ai"
+            ? `，并接上合集「${series.name}」`
+            : "";
       if (keepUserText && result.source === "local") {
         setBodyHint(result.error || "没能把补充写进去，已保留你改过的正文");
       } else if (keepUserText) {
@@ -803,11 +870,15 @@ export function GeneratePanel({
         // Do not pin the current title — otherwise #1 never changes and
         // several template slots ignore seed, so only #2 appears to refresh.
         const titles = generateTitleCandidates(post, state.persona, nextSeed);
-        return { ...prev, titles };
+        const next = { ...prev, titles };
+        noteRef.current = next;
+        return next;
       });
       setTitleIndex(0);
+      titleIndexRef.current = 0;
       return nextSeed;
     });
+    schedulePersistDraft();
   }
 
   async function generateCover(nextSeed?: number) {
@@ -857,44 +928,34 @@ export function GeneratePanel({
       return;
     }
 
+    let seriesBlob: Blob | null = null;
     if (seriesKind === "restart") {
       setBusy(true);
       try {
-        const facts = collectRestartCoverFacts({
-          persona: state.persona,
-          title: selectedTitle || post.titleHint,
-          body: note?.body || "",
-          extra: draftExtra,
-          coverPrompt: userPrompt,
-        });
-        const url = await composeRestartSeriesCover(facts);
-        await showGeneratedCover(post.id, url);
+        const plate = await fetch(RESTART_SERIES_PLATE);
+        if (plate.ok) seriesBlob = await plate.blob();
       } catch (err) {
-        setGenError(coverFailureText(err, "封面排版失败"));
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
-    const referencePost =
-      seriesKind === "free" ? latestEarlierCoverPost(post, state.posts) : null;
-    let seriesBlob: Blob | null = null;
-    if (referencePost) {
-      setBusy(true);
-      try {
-        const refUrl = await loadCoverImageUrl(referencePost.id);
-        if (refUrl) {
-          try {
-            seriesBlob = await readCoverBlob(refUrl);
-          } finally {
-            if (refUrl.startsWith("blob:")) URL.revokeObjectURL(refUrl);
-          }
-        }
-      } catch (err) {
-        console.error("series cover", err);
+        console.error("restart plate", err);
       }
       if (!seriesBlob) setBusy(false);
+    } else if (seriesKind === "free") {
+      const referencePost = firstSeriesCoverPost(post, state.posts);
+      if (referencePost) {
+        setBusy(true);
+        try {
+          const refUrl = await loadCoverImageUrl(referencePost.id);
+          if (refUrl) {
+            try {
+              seriesBlob = await readCoverBlob(refUrl);
+            } finally {
+              if (refUrl.startsWith("blob:")) URL.revokeObjectURL(refUrl);
+            }
+          }
+        } catch (err) {
+          console.error("series cover", err);
+        }
+        if (!seriesBlob) setBusy(false);
+      }
     }
 
     if (!seriesBlob && shouldUseLocalTypographicCover(userPrompt)) {
@@ -1182,6 +1243,7 @@ export function GeneratePanel({
             id="extra"
             value={draftExtra}
             onChange={(e) => {
+              draftExtraRef.current = e.target.value;
               setDraftExtra(e.target.value);
               schedulePersistDraft();
             }}
@@ -1345,9 +1407,9 @@ export function GeneratePanel({
             {seriesKind === "diary"
               ? "求职日记封面固定为同一版式：淡紫底、引号、绿色数字。这里按行写的数字会盖过正文，例如「沟通：1681」「已面：20（挂9过9未知2）」。小字写成「小字改成：38岁产品经理求职日记」。"
               : seriesKind === "restart"
-                ? "重启笔记封面固定为同一版式：窗边插画、托腮、绿色数字、紫色下划线、左侧清单、底部落款。天数、两行标题、清单和旁白从标题和正文里取。要改字就按行写在这里，版式不变。例如：76天 / 用WorkBuddy / 重建生活秩序 / 规划任务、管理日程、专注目标、享受生活 / 更有条理的生活从这里开始~"
-                : latestEarlierCoverPost(post, state.posts)
-                  ? "这篇在合集里。会先沿用同系列已有封面的配色和版式，再按标题、正文和这里的提示词改这一张。"
+                ? "重启笔记每次都按你那张 GPT 原图来画：同一人物、姿势、配色和版式。这里只写这一篇要换的一个小物件，不要改成实拍。"
+                : firstSeriesCoverPost(post, state.posts)
+                  ? "这篇在合集里。会按本系列第一张封面来画，保持人物和版式，不用上一张生成结果接着改。"
                   : post.collectionId
                     ? "这篇在合集里，系列还没有封面。这一张按标题、正文和提示词来画，之后同系列会沿用它。"
                     : "按标题、正文和这里的提示词出图。这里用来改风格或补充画面。只有写明「不要按正文/标题」时，才只按这段出图。"}

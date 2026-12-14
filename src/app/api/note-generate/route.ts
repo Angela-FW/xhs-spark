@@ -38,6 +38,7 @@ type NoteGenerateBody = {
     earlier?: { title?: string; excerpt?: string }[];
     sections?: string[];
     openRoles?: string[];
+    kind?: "diary" | "outline";
   };
   /** Inspiration inbox items not yet attached to this note. */
   inbox?: string[];
@@ -137,26 +138,36 @@ export async function POST(req: Request) {
     .slice(0, 2500);
   const preserveUserEdit = Boolean(input.preserveUserEdit) && Boolean(previousBody);
   const series = sanitizeSeriesContext(input.series);
+  const diarySeries = series?.kind === "diary" || series?.name === "求职日记";
+  const sectionBlock = series?.sections?.length
+    ? [
+        diarySeries
+          ? "【必须沿用的章节】这是求职日记的下一篇。先写一段开篇（求职第几天，以及这一个间隔里的状态），然后按下面顺序写。章节名用这些原词，不要增删，不要合并成一篇没有章节的散文："
+          : "【必须沿用的章节】这是该系列的固定结构。先写一小段开篇，然后按下面顺序写。章节名用这些原词，不要增删，不要改名，不要合并成一篇没有章节的散文。每节只写这一篇的新事实：",
+        ...series.sections.map((section, index) => `${index + 1}. ${section}`),
+        diarySeries
+          ? "「求职进度」里每一条写成「岗位名：状态。详情：…」。前面已经写明挂掉的岗位不要再列。还在进行的岗位只更新新状态。"
+          : "",
+        diarySeries && series.openRoles?.length
+          ? `上一篇还在记录的岗位（用来衔接，不要原样抄）：\n${series.openRoles.join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "";
   const seriesBlock = series
     ? [
-        `【同合集已写内容】合集「${series.name}」，按时间从早到晚：`,
-        ...series.earlier.map((note, index) => {
-          const lines = [`${index + 1}. 标题：${note.title || "（无标题）"}`];
-          if (note.excerpt) lines.push(`已写：${note.excerpt}`);
-          return lines.join("\n");
-        }),
-        series.sections?.length
+        series.earlier.length
           ? [
-              "【必须沿用的章节】这是求职日记的下一篇。先写一段开篇（求职第几天，以及这一个间隔里的状态），然后按下面顺序写。章节名用这些原词，不要增删，不要合并成一篇没有章节的散文：",
-              ...series.sections.map((section, index) => `${index + 1}. ${section}`),
-              "「求职进度」里每一条写成「岗位名：状态。详情：…」。前面已经写明挂掉的岗位不要再列。还在进行的岗位只更新新状态。",
-              series.openRoles?.length
-                ? `上一篇还在记录的岗位（用来衔接，不要原样抄）：\n${series.openRoles.join("\n")}`
-                : "",
-            ]
-              .filter(Boolean)
-              .join("\n")
-          : "",
+              `【同合集已写内容】合集「${series.name}」，按时间从早到晚：`,
+              ...series.earlier.map((note, index) => {
+                const lines = [`${index + 1}. 标题：${note.title || "（无标题）"}`];
+                if (note.excerpt) lines.push(`已写：${note.excerpt}`);
+                return lines.join("\n");
+              }),
+            ].join("\n")
+          : `【合集】「${series.name}」。这篇先把固定结构立住，后面的同系列笔记会沿用这些章节。`,
+        sectionBlock,
       ]
         .filter(Boolean)
         .join("\n")
@@ -166,7 +177,7 @@ export async function POST(req: Request) {
   const rhythm = preserveUserEdit
     ? []
     : series?.sections?.length
-      ? ["节奏：按【必须沿用的章节】分段，短句换行。不要改成没有章节的三段式范文。"]
+      ? ["节奏：按【必须沿用的章节】分段，短句换行。同一系列的每一篇都用这些章节，不要改成没有章节的三段式范文。"]
       : jobRhythm
       ? [
           "节奏参考（只学换行和具体，不要抄情节，更不要用下面的情节替换用户事实或人设）：",
@@ -214,7 +225,9 @@ export async function POST(req: Request) {
       ? preserveUserEdit
         ? "9. 【同合集已写内容】只用来避免和前文矛盾。不得因此改写用户已经写好的句子。"
         : series.sections?.length
-          ? "9. 若给了【必须沿用的章节】：正文必须按那些章节写，章节名保持原词。口吻接上前文，不要把前面的场景再讲一遍，也不要编合集和素材里没有的面试、offer 或数字。补充当下情况和灵感素材写进对应章节。"
+          ? diarySeries
+            ? "9. 若给了【必须沿用的章节】：正文必须按那些章节写，章节名保持原词。口吻接上前文，不要把前面的场景再讲一遍，也不要编合集和素材里没有的面试、offer 或数字。补充当下情况和灵感素材写进对应章节。"
+            : "9. 若给了【必须沿用的章节】：正文必须按那些章节写，章节名和顺序保持原词。同一系列后面的笔记也用这一套。口吻接上前文，不要把前面的场景再讲一遍。补充当下情况和灵感素材写进对应章节。"
           : "9. 若给了【同合集已写内容】：这是该合集的后续篇。口吻和已经发生的事实要接得上，不要把前面的场景再讲一遍，也不要推翻前面的说法。合集里没有、本篇素材也没有的新经历不要编。补充当下情况和灵感素材仍然优先。"
       : null,
     ...rhythm,

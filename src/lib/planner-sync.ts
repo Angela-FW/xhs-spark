@@ -47,6 +47,7 @@ export function syncFingerprint(state: AppState): string {
           coverUpdatedAt: p.draft?.coverUpdatedAt ?? "",
           coverPrompt: p.draft?.coverPrompt ?? "",
           userEdited: Boolean(p.draft?.userEdited),
+          editedAt: p.draft?.editedAt ?? "",
           materials: p.materials?.length ?? 0,
           publishedAt: p.publishedAt ?? "",
           collectionId: p.collectionId ?? "",
@@ -110,6 +111,26 @@ function pickLaterIso(a?: string, b?: string): string | undefined {
 function mergeDrafts(a?: PostDraft, b?: PostDraft): PostDraft | undefined {
   if (!a) return b;
   if (!b) return a;
+  const aAt = a.editedAt?.trim() ?? "";
+  const bAt = b.editedAt?.trim() ?? "";
+  // A saved stamp beats length. A longer stale phone copy must not replace
+  // a shorter note that was saved later on another device.
+  if (aAt || bAt) {
+    const primary = aAt === bAt
+      ? ((a.body?.trim().length ?? 0) >= (b.body?.trim().length ?? 0) ? a : b)
+      : aAt > bAt
+        ? a
+        : b;
+    const coverUpdatedAt = pickLaterIso(a.coverUpdatedAt, b.coverUpdatedAt);
+    const coverSource =
+      coverUpdatedAt && coverUpdatedAt === (b.coverUpdatedAt ?? "") ? b : a;
+    return {
+      ...primary,
+      hasCover: Boolean(a.hasCover || b.hasCover),
+      coverUpdatedAt,
+      coverPrompt: coverUpdatedAt ? coverSource.coverPrompt : primary.coverPrompt,
+    };
+  }
   const aBody = a.body?.trim().length ?? 0;
   const bBody = b.body?.trim().length ?? 0;
   const primary = aBody >= bBody ? a : b;
@@ -592,6 +613,8 @@ export function resolvePlannerSync(
 /** In-progress generate panel text. Wins over longer cloud copies of the same note. */
 export type OpenEditorSnapshot = {
   postId: string;
+  /** True only while this device has keystrokes not yet written to the store. */
+  dirty?: boolean;
   draft: {
     titles: string[];
     titleIndex: number;
@@ -618,8 +641,8 @@ export function readOpenEditorDraft(): OpenEditorSnapshot | null {
 }
 
 /**
- * Keep the note currently on screen. Length-based merge would otherwise
- * restore an older, longer cloud body over a shorter edit.
+ * Keep unsaved keystrokes on the note currently on screen. Just having the
+ * note open must not upload that copy over a newer save from another device.
  */
 export function sealPlannerSyncPlan(
   plan: PlannerSyncPlan,
@@ -627,7 +650,7 @@ export function sealPlannerSyncPlan(
   remoteFingerprint: string,
   open: OpenEditorSnapshot | null,
 ): PlannerSyncPlan {
-  if (!open) return plan;
+  if (!open?.dirty) return plan;
   const deletedPosts = new Set(local.deletedPostIds ?? []);
   if (deletedPosts.has(open.postId)) return plan;
   const painted = savePostDraft(plan.applyLocal ?? local, open.postId, open.draft);

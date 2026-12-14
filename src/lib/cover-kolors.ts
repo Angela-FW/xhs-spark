@@ -1,8 +1,11 @@
-/** SiliconFlow Kolors — the only cover model. Callers pass the signed-in user's key. */
+/** SiliconFlow Kolors is the free cover model. Callers pass the signed-in user's key. */
 
 export const KOLORS_MODEL = "Kwai-Kolors/Kolors";
 /** Official 3:4 size; client later fits to 1080x1440. */
 export const KOLORS_SIZE = "960x1280";
+
+const NEGATIVE =
+  "watermark, logo, extra fingers, deformed hands, extra limbs, studio product shot, catalog photography, empty white studio, stock photo, plastic skin";
 
 export type KolorsOk = { ok: true; b64?: string; url?: string };
 export type KolorsErr = { ok: false; status: number; detail: string };
@@ -21,23 +24,38 @@ export async function runKolors(opts: {
     image_size: KOLORS_SIZE,
     batch_size: 1,
     num_inference_steps: 28,
-    guidance_scale: 6.5,
+    guidance_scale: 7.5,
     seed: opts.seed,
-    negative_prompt:
-      "text, letters, numbers, watermark, logo, extra fingers, deformed hands, extra limbs, studio product shot, catalog photography, advertising lighting, CGI, 3d render, plastic skin, airbrushed, overly clean, empty white studio, stock photo, perfect symmetry, beauty filter",
+    negative_prompt: NEGATIVE,
   };
-  if (opts.image) payload.image = opts.image;
+  if (opts.image) {
+    payload.image = opts.image;
+    // Text guidance fights the reference. Keep it low so the picture stays put.
+    payload.guidance_scale = 4;
+    payload.num_inference_steps = 32;
+    payload.negative_prompt = [
+      NEGATIVE,
+      "photorealistic, realistic photo, phone snapshot, different person, different face, different hairstyle, different clothes, different pose, changed composition, extra people",
+    ].join(", ");
+  }
 
   const sizes = opts.image ? [KOLORS_SIZE] : [KOLORS_SIZE, "768x1024"];
+  return trySizes(opts.apiKey, payload, sizes);
+}
+
+async function trySizes(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  sizes: string[],
+): Promise<KolorsResult> {
   let last: KolorsResult | undefined;
   for (let i = 0; i < sizes.length; i++) {
     payload.image_size = sizes[i];
-    last = await callKolors(opts.apiKey, payload);
+    last = await callKolors(apiKey, payload);
     if (last.ok) return last;
-    // 400 on size / 5xx blip: try the next official size once.
     if (last.status !== 400 && last.status < 500) return last;
   }
-  return last ?? { ok: false, status: 502, detail: "empty Kolors response" };
+  return last ?? { ok: false, status: 502, detail: "empty image response" };
 }
 
 async function callKolors(

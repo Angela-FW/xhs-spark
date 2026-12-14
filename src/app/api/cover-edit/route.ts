@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { noteCoverVisual, seriesCoverVisual } from "@/lib/cover-distill-server";
+import { seriesReferencePrompt } from "@/lib/cover-distill-server";
 import { buildCoverImagePrompt } from "@/lib/cover-prompt";
 import { kolorsErrorMessage, kolorsImageBase64, runKolors } from "@/lib/cover-kolors";
 import { missingSiliconflowKeyMessage, resolveSiliconflowKey } from "@/lib/cover-server";
@@ -34,26 +34,14 @@ export async function POST(req: NextRequest) {
     const typedPrompt = String(incoming.get("prompt") ?? "").trim();
     const prompt = series
       ? buildCoverImagePrompt(
-          seriesCoverVisual(
-            await noteCoverVisual({
-              title: String(incoming.get("title") ?? ""),
-              body: String(incoming.get("noteBody") ?? ""),
-              angle: String(incoming.get("angle") ?? ""),
-              userPrompt: String(incoming.get("userPrompt") ?? "") || typedPrompt,
-              presetId: String(incoming.get("presetId") ?? ""),
-              contentMix: String(incoming.get("contentMix") ?? ""),
-              format: String(incoming.get("format") ?? ""),
-              personaName: String(incoming.get("personaName") ?? ""),
-              background: String(incoming.get("background") ?? ""),
-              audience: String(incoming.get("audience") ?? ""),
-              stage: String(incoming.get("stage") ?? ""),
-              voice: String(incoming.get("voice") ?? ""),
-            }),
+          seriesReferencePrompt(
+            String(incoming.get("title") ?? ""),
+            String(incoming.get("userPrompt") ?? "") || typedPrompt,
           ),
         )
       : buildCoverImagePrompt(
           typedPrompt
-            ? `${typedPrompt}. Keep composition close to the reference image.`
+            ? `${typedPrompt}. Keep the same person, pose, palette, and composition as the reference image.`
             : "",
         );
 

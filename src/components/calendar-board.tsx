@@ -86,6 +86,10 @@ function actionLabel(post: CalendarPost): string {
   return post.status === "drafted" ? "继续" : "生成";
 }
 
+/** Same hit area for 继续 / 生成 / 查看, on the week rows and the next-up row. */
+const NOTE_ACTION =
+  "h-8 min-w-16 rounded-[8px] px-3 text-sm font-medium";
+
 export function CalendarBoard({
   onOpenGenerate,
 }: {
@@ -170,16 +174,16 @@ export function CalendarBoard({
       ? ""
       : "bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]";
     return (
-      <li key={post.id}>
+      <li key={post.id} className="h-full">
         <SwipeDeleteRow onDelete={() => setPendingDeleteId(post.id)}>
           <div
-            className={`rounded-xl border px-3 py-2.5 transition ${
+            className={`flex h-full flex-col rounded-xl border px-3 py-2.5 transition ${
               selected
                 ? "border-[var(--coral)] bg-[var(--coral)]/8"
                 : "border-transparent bg-white/60 hover:border-[var(--ink-soft)]/15"
             }`}
           >
-            <div className="flex items-start gap-2">
+            <div className="flex w-full flex-1 items-start gap-3">
               <button
                 type="button"
                 onClick={() => setSelectedPostId(post.id)}
@@ -217,9 +221,8 @@ export function CalendarBoard({
               </button>
               <Button
                 type="button"
-                size="xs"
                 variant={published ? "outline" : "default"}
-                className={`mt-0.5 hidden shrink-0 rounded-[8px] sm:inline-flex ${actionClass}`}
+                className={`mt-0.5 hidden shrink-0 sm:inline-flex ${NOTE_ACTION} ${actionClass}`}
                 onClick={() => void openNote(post)}
               >
                 {actionLabel(post)}
@@ -229,7 +232,7 @@ export function CalendarBoard({
               <Button
                 type="button"
                 variant={published ? "outline" : "default"}
-                className={`h-10 w-full rounded-[8px] ${actionClass}`}
+                className={`w-full ${NOTE_ACTION} ${actionClass}`}
                 onClick={() => void openNote(post)}
               >
                 {actionLabel(post)}
@@ -254,7 +257,7 @@ export function CalendarBoard({
           </h3>
           <span className="text-xs text-[var(--ink-soft)]">{weekDate}</span>
         </div>
-        <ul className="grid gap-2 md:grid-cols-2">
+        <ul className="grid items-stretch gap-2 md:grid-cols-2">
           {group.posts
             .slice()
             .sort(compareCalendarPosts)
@@ -294,7 +297,7 @@ export function CalendarBoard({
           </div>
           <Button
             type="button"
-            className="mt-3 h-10 w-full rounded-[8px] bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:mt-0 sm:w-auto"
+            className={`mt-3 w-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:mt-0 sm:w-auto ${NOTE_ACTION}`}
             onClick={() => void openNote(nextPost)}
           >
             {label}

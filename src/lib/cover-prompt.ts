@@ -40,15 +40,16 @@ export function buildCoverImagePrompt(raw: string): string {
   const illustration = ILLUSTRATION_RE.test(text);
   const wantsFace = FACE_RE.test(text);
   const bansPerson = NO_PERSON_RE.test(text);
+  const seriesLook = /同一系列|沿用参考图|参考图的画风/.test(text);
 
   return uniqueJoin([
     text,
-    illustration || LIVED_IN_RE.test(text) ? null : COVER_LIVED_IN_LOOK,
+    illustration || seriesLook || LIVED_IN_RE.test(text) ? null : COVER_LIVED_IN_LOOK,
     "竖版 3:4",
-    illustration || wantsFace || bansPerson ? null : "可有手入镜, 不要正脸特写",
-    "不要文字",
-    "不要字母",
-    "不要汉字",
+    illustration || seriesLook || wantsFace || bansPerson ? null : "可有手入镜, 不要正脸特写",
+    seriesLook ? "保留参考图的手写标题风格，不要写乱码" : "不要文字",
+    seriesLook ? null : "不要字母",
+    seriesLook ? null : "不要汉字",
     "不要水印",
     "不要 logo",
   ]);

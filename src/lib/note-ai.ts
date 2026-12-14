@@ -114,7 +114,7 @@ async function fetchNoteBodyOnce(
       extraNote,
       previousBody: previousBody?.trim() || undefined,
       preserveUserEdit,
-      series: series?.earlier.length ? series : undefined,
+      series: series && (series.earlier.length || series.sections?.length) ? series : undefined,
     }),
   });
 
@@ -177,7 +177,7 @@ export async function generateNoteBodyWithRetry(
   }
 
   return {
-    body: buildBody(post, persona, extraNote, title, bodySeed),
+    body: buildBody(post, persona, extraNote, title, bodySeed, series?.sections),
     source: "local",
     attempts: MAX_ATTEMPTS,
     error: lastError || "模型暂时不可用",

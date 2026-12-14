@@ -2049,6 +2049,20 @@ export function savePostDraft(
       : post.draft?.coverPrompt;
   const nextStatus =
     post.status === "published" ? "published" : ("drafted" as const);
+  const userEdited =
+    draft.userEdited !== undefined
+      ? draft.userEdited
+      : post.draft?.userEdited;
+  const prev = post.draft;
+  // Title cleanup on open must not look like a new save, or a stale phone
+  // copy would become "newer" than the other device's text.
+  const textChanged =
+    !prev ||
+    prev.body !== draft.body ||
+    (prev.extra ?? "") !== (extra ?? "") ||
+    (prev.coverPrompt ?? "") !== (coverPrompt ?? "") ||
+    !sameStringList(prev.tags, draft.tags) ||
+    Boolean(prev.userEdited) !== Boolean(userEdited);
   return updatePost(state, postId, {
     titleHint: title || post.titleHint,
     status: nextStatus,
@@ -2066,12 +2080,16 @@ export function savePostDraft(
         draft.coverUpdatedAt !== undefined
           ? draft.coverUpdatedAt
           : post.draft?.coverUpdatedAt,
-      userEdited:
-        draft.userEdited !== undefined
-          ? draft.userEdited
-          : post.draft?.userEdited,
+      userEdited,
+      editedAt: textChanged ? new Date().toISOString() : prev?.editedAt,
     },
   });
+}
+
+function sameStringList(a?: string[], b?: string[]): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 export function attachMaterial(

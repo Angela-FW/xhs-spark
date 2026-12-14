@@ -643,6 +643,22 @@ function buildStoryBody(
   ].join("\n");
 }
 
+function buildSectionedBody(
+  post: CalendarPost,
+  persona: CreatorPersona,
+  title: string,
+  bits: string[],
+  seed: number,
+  sections: string[],
+): string {
+  const facts = uniqueLines(bits.map((bit) => endSentence(stripPeriod(bit))));
+  const lines = [buildHook(title, post, seed), "", buildIdentity(post, persona), ""];
+  sections.forEach((section, index) => {
+    lines.push(section, facts[index] || "这一节接上一篇，没有新的进展。", "");
+  });
+  return lines.join("\n");
+}
+
 function compactBlankLines(text: string): string {
   return text
     .replace(/[ \t]+\n/g, "\n")
@@ -656,11 +672,17 @@ export function buildBody(
   extraNote: string,
   titleHook = post.titleHint,
   bodySeed = 0,
+  sections?: string[],
 ): string {
   const bits = materialBits(post, extraNote);
   const seed = hashSeed(`${post.id}:${titleHook}:${extraNote}:${bodySeed}`);
+  const diaryTitle = titleHook.replace(/\s/g, "");
+  const diary = post.lane === "求职日记" || /^求职第?\d+天/.test(diaryTitle);
   let body = "";
-  if (post.format === "tips")
+  if (diary) body = buildStoryBody(post, persona, titleHook, bits, seed);
+  else if (sections?.length)
+    body = buildSectionedBody(post, persona, titleHook, bits, seed, sections);
+  else if (post.format === "tips")
     body = buildTipsBody(post, persona, titleHook, bits, seed);
   else if (post.format === "emotion")
     body = buildEmotionBody(post, persona, titleHook, bits, seed);

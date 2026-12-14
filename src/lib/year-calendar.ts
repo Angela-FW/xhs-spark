@@ -47,6 +47,8 @@ export type PostDraft = {
   coverUpdatedAt?: string;
   /** True after the user hand-edits the body. Later 补充 merges in instead of rewriting. */
   userEdited?: boolean;
+  /** ISO time of the last user save of this text. Newer stamp wins across devices. */
+  editedAt?: string;
 };
 
 export function postDraftHasUserInputs(draft?: PostDraft): boolean {
