@@ -73,7 +73,13 @@ export function CoverKeysForm({ compact, onSaved }: Props) {
   }
 
   return (
-    <div className="space-y-3 rounded-xl border border-[var(--ink-soft)]/15 bg-white/70 p-3">
+    <div
+      className={
+        compact
+          ? "space-y-3"
+          : "space-y-3 rounded-2xl border border-[var(--line)] bg-[#fffdfb] p-3"
+      }
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <p className="text-sm font-medium text-[var(--ink)]">硅基流动 API Key</p>
@@ -105,6 +111,7 @@ export function CoverKeysForm({ compact, onSaved }: Props) {
           onChange={(e) => update("siliconflowKey", e.target.value)}
           placeholder="sk- 开头的硅基流动 Key"
           autoComplete="off"
+          className="paper-field"
         />
       </div>
 
@@ -113,6 +120,7 @@ export function CoverKeysForm({ compact, onSaved }: Props) {
           type="button"
           size="sm"
           variant="outline"
+          className="h-10 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
           onClick={() => void handleSave()}
           disabled={saving}
         >

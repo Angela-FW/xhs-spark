@@ -97,7 +97,7 @@ function rewriteClause(clause: string): string {
 }
 
 /**
- * Polish only what the user wrote: shorter lines, clearer rhythm, Xiaohongshu voice.
+ * Polish only what the user wrote: shorter lines, clearer rhythm, note voice.
  * Never invent unrelated advice (no pillar template closers).
  */
 export function polishLine(raw: string, _pillar: PillarId = "resume"): string {

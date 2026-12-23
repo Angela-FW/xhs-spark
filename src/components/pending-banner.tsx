@@ -12,7 +12,7 @@ export function PendingBanner() {
   return (
     <div className="space-y-3">
       {state.pending ? (
-        <div className="rounded-2xl border border-[var(--coral)]/40 bg-[var(--coral)]/8 p-4">
+        <div className="rounded-xl border border-[var(--coral)]/40 bg-[var(--coral)]/8 p-4">
           <p className="text-sm font-medium text-[var(--ink)]">改版预览（待你确认）</p>
           <pre className="mt-2 whitespace-pre-wrap text-xs leading-5 text-[var(--ink-soft)]">
             {describePending(state.pending)}

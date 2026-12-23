@@ -95,7 +95,9 @@ export function CollectionPicker({
     <section className="studio-shell rounded-2xl p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h4 className="font-display text-base text-[var(--ink)]">合集</h4>
+          <h4 className="font-display text-base text-[var(--ink)]">
+            <span className="ink-underline">合集</span>
+          </h4>
           <p className="mt-0.5 text-xs leading-5 text-[var(--ink-soft)]">
             每个人设可以建多个合集，一篇笔记只加入一个。生成正文时，会接着同一合集里更早的笔记写。
           </p>
@@ -114,8 +116,8 @@ export function CollectionPicker({
             onClick={() => assign(null)}
             className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 text-sm ${
               !current
-                ? "border-[var(--coral)] bg-[var(--coral)]/8 text-[var(--ink)]"
-                : "border-transparent bg-white/60 text-[var(--ink)] hover:border-[var(--ink-soft)]/15"
+                ? "border-[var(--coral)] bg-[var(--blush)]/45 text-[var(--ink)]"
+                : "border-[var(--line)] bg-[#fffdfb] text-[var(--ink)] hover:border-[var(--coral)]/40"
             }`}
           >
             <ChoiceMark selected={!current} />
@@ -136,8 +138,8 @@ export function CollectionPicker({
                 onClick={() => assign(collection.id)}
                 className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 text-sm ${
                   selected
-                    ? "border-[var(--coral)] bg-[var(--coral)]/8 text-[var(--ink)]"
-                    : "border-transparent bg-white/60 text-[var(--ink)] hover:border-[var(--ink-soft)]/15"
+                    ? "border-[var(--coral)] bg-[var(--blush)]/45 text-[var(--ink)]"
+                    : "border-[var(--line)] bg-[#fffdfb] text-[var(--ink)] hover:border-[var(--coral)]/40"
                 }`}
               >
                 <ChoiceMark selected={selected} />
@@ -164,6 +166,7 @@ export function CollectionPicker({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
                 onClick={() => {
                   setRenaming((open) => !open);
                   setRenameValue(current.name);
@@ -176,6 +179,7 @@ export function CollectionPicker({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
                 onClick={() => setPendingDelete(true)}
               >
                 删除合集
@@ -188,6 +192,7 @@ export function CollectionPicker({
                 value={renameValue}
                 maxLength={MAX_COLLECTION_NAME_LENGTH}
                 aria-label="合集新名称"
+                className="paper-field"
                 onChange={(e) => {
                   setRenameValue(e.target.value);
                   setError(null);
@@ -199,7 +204,12 @@ export function CollectionPicker({
                   }
                 }}
               />
-              <Button type="button" variant="outline" onClick={onRename}>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 shrink-0 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
+                onClick={onRename}
+              >
                 保存名称
               </Button>
             </div>
@@ -249,6 +259,7 @@ export function CollectionPicker({
           maxLength={MAX_COLLECTION_NAME_LENGTH}
           aria-label="新合集名称"
           placeholder="新合集名称，最多 12 个字"
+          className="paper-field"
           onChange={(e) => {
             setDraftName(e.target.value);
             setError(null);
@@ -263,7 +274,7 @@ export function CollectionPicker({
         <Button
           type="button"
           variant="outline"
-          className="shrink-0"
+          className="h-11 shrink-0 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
           disabled={!draftName.trim()}
           onClick={onCreate}
         >
@@ -272,7 +283,7 @@ export function CollectionPicker({
         </Button>
       </div>
       {error ? (
-        <p className="mt-2 text-sm text-[var(--coral)]" role="alert">
+        <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
           {error}
         </p>
       ) : null}

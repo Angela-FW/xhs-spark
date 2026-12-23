@@ -69,7 +69,7 @@ export function SwipeDeleteRow({
   const revealing = offset < -1;
 
   return (
-    <div className="relative h-full overflow-hidden rounded-xl">
+    <div className="relative h-full overflow-hidden">
       <button
         type="button"
         tabIndex={open ? 0 : -1}
@@ -86,7 +86,7 @@ export function SwipeDeleteRow({
         删除
       </button>
       <div
-        className="relative h-full touch-pan-y rounded-xl bg-white"
+        className="relative h-full touch-pan-y bg-[var(--paper)]"
         style={{
           transform: `translateX(${offset}px)`,
           transition: dragging.current ? "none" : "transform 0.2s ease",

@@ -204,7 +204,7 @@ export function AuthModal({
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-x-0 top-0 z-50 flex h-dvh items-end justify-center overflow-hidden bg-black/35 p-4 sm:items-center"
+      className="paper-overlay fixed inset-x-0 top-0 z-50 flex h-dvh items-end justify-center overflow-hidden p-4 sm:items-center"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-title"
@@ -214,30 +214,36 @@ export function AuthModal({
     >
       <div
         ref={sheetRef}
-        className="max-h-full min-h-0 w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl bg-[var(--paper)] p-5 shadow-xl"
+        className="paper-sheet max-h-full min-h-0 w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl p-5 sm:rounded-2xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p id="auth-title" className="font-display text-lg text-[var(--ink)]">
-              {mode === "login" ? "登录后继续生成" : "注册后继续生成"}
+            <p id="auth-title" className="font-display text-[1.35rem] leading-tight text-[var(--ink)]">
+              <span className="ink-underline">
+                {mode === "login" ? "登录后继续生成" : "注册后继续生成"}
+              </span>
             </p>
-            <p className="mt-1 text-xs text-[var(--ink-soft)]">
+            <p className="mt-2 text-xs leading-5 text-[var(--ink-soft)]">
               未登录可先免费生成 9 次；第 10 次起需要登录或注册，便于同步规划。
             </p>
           </div>
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-10 shrink-0 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
+            onClick={onClose}
+          >
             关闭
           </Button>
         </div>
 
-        <div className="mt-4 flex gap-1 rounded-xl bg-white/70 p-1">
+        <div className="dialog-tabs mt-5" role="tablist" aria-label="登录或注册">
           <button
             type="button"
-            className={`flex-1 rounded-lg px-3 py-2 text-sm ${
-              mode === "login"
-                ? "bg-[var(--coral)] text-white"
-                : "text-[var(--ink-soft)]"
-            }`}
+            role="tab"
+            aria-selected={mode === "login"}
+            className="dialog-tab"
             onClick={() => {
               onModeChange("login");
               setError(null);
@@ -248,11 +254,9 @@ export function AuthModal({
           </button>
           <button
             type="button"
-            className={`flex-1 rounded-lg px-3 py-2 text-sm ${
-              mode === "register"
-                ? "bg-[var(--coral)] text-white"
-                : "text-[var(--ink-soft)]"
-            }`}
+            role="tab"
+            aria-selected={mode === "register"}
+            className="dialog-tab"
             onClick={() => {
               onModeChange("register");
               setError(null);
@@ -286,6 +290,7 @@ export function AuthModal({
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
               required
+              className="paper-field"
             />
           </div>
           <div className="space-y-1.5">
@@ -299,6 +304,7 @@ export function AuthModal({
               placeholder="至少 6 位"
               required
               minLength={6}
+              className="paper-field"
             />
           </div>
 
@@ -329,7 +335,7 @@ export function AuthModal({
           ) : null}
 
           {error ? (
-            <p className="text-sm text-[var(--coral)]" role="alert">
+            <p className="text-sm text-[var(--danger)]" role="alert">
               {error}
             </p>
           ) : null}
@@ -341,7 +347,7 @@ export function AuthModal({
 
           <Button
             type="submit"
-            className="h-11 w-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
+            className="h-11 w-full rounded-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
             disabled={busy}
           >
             {busy

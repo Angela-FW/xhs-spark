@@ -82,7 +82,7 @@ export type CalendarPost = {
   format: "story" | "tips" | "emotion";
   /** This persona's own column, such as 求职日记 or 小日常. */
   lane?: string;
-  /** One Xiaohongshu-style collection. Empty means the note is not in a collection. */
+  /** One named collection. Empty means the note is not in a collection. */
   collectionId?: string;
   /** When the user last chose or cleared `collectionId`; newer wins on sync. */
   collectionSetAt?: string;

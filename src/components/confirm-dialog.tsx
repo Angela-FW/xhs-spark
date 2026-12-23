@@ -29,7 +29,7 @@ export function ConfirmDialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35 p-4"
+      className="paper-overlay fixed inset-0 z-[100] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
@@ -37,28 +37,30 @@ export function ConfirmDialog({
         if (e.target === e.currentTarget) onCancel();
       }}
     >
-      <div className="w-full max-w-md rounded-2xl bg-[var(--paper)] p-5 shadow-xl">
+      <div className="paper-sheet w-full max-w-md rounded-2xl p-5">
         <h3
           id="confirm-dialog-title"
-          className="font-display text-lg text-[var(--ink)]"
+          className="font-display text-[1.35rem] leading-tight text-[var(--ink)]"
         >
-          {title}
+          <span className="ink-underline">{title}</span>
         </h3>
-        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[var(--ink-soft)]">
+        <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[var(--ink-soft)]">
           {message}
         </p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={onCancel}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-10 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
+            onClick={onCancel}
+          >
             {cancelLabel}
           </Button>
           <Button
             type="button"
             size="sm"
-            className={
-              danger
-                ? "bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
-                : "bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
-            }
+            className="h-10 rounded-full bg-[var(--coral)] px-4 text-white hover:bg-[var(--coral-deep)]"
             onClick={onConfirm}
           >
             {confirmLabel}

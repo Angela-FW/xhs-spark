@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/components/app-store";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { PersonaStamp } from "@/components/sketchbook-art";
 import { SwipeDeleteRow } from "@/components/swipe-delete-row";
 import { pillarLabel } from "@/lib/persona";
 import {
@@ -88,7 +89,7 @@ function actionLabel(post: CalendarPost): string {
 
 /** Same hit area for 继续 / 生成 / 查看, on the week rows and the next-up row. */
 const NOTE_ACTION =
-  "h-8 min-w-16 rounded-[8px] px-3 text-sm font-medium";
+  "h-8 min-w-16 rounded-full px-3.5 text-xs font-medium";
 
 export function CalendarBoard({
   onOpenGenerate,
@@ -171,16 +172,14 @@ export function CalendarBoard({
       : "";
     const published = post.status === "published";
     const actionClass = published
-      ? ""
+      ? "border-[var(--ink)]/20 bg-white/70"
       : "bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]";
     return (
       <li key={post.id} className="h-full">
         <SwipeDeleteRow onDelete={() => setPendingDeleteId(post.id)}>
           <div
-            className={`flex h-full flex-col rounded-xl border px-3 py-2.5 transition ${
-              selected
-                ? "border-[var(--coral)] bg-[var(--coral)]/8"
-                : "border-transparent bg-white/60 hover:border-[var(--ink-soft)]/15"
+            className={`flex h-full flex-col px-1 py-3 transition ${
+              selected ? "bg-[var(--coral)]/6" : "hover:bg-white/50"
             }`}
           >
             <div className="flex w-full flex-1 items-start gap-3">
@@ -222,17 +221,7 @@ export function CalendarBoard({
               <Button
                 type="button"
                 variant={published ? "outline" : "default"}
-                className={`mt-0.5 hidden shrink-0 sm:inline-flex ${NOTE_ACTION} ${actionClass}`}
-                onClick={() => void openNote(post)}
-              >
-                {actionLabel(post)}
-              </Button>
-            </div>
-            <div className="mt-3 sm:hidden">
-              <Button
-                type="button"
-                variant={published ? "outline" : "default"}
-                className={`w-full ${NOTE_ACTION} ${actionClass}`}
+                className={`mt-0.5 shrink-0 ${NOTE_ACTION} ${actionClass}`}
                 onClick={() => void openNote(post)}
               >
                 {actionLabel(post)}
@@ -247,17 +236,14 @@ export function CalendarBoard({
   function renderWeek(group: WeekGroup, showGenerateMore: boolean) {
     const weekDate = weekDateFor(group);
     return (
-      <section
-        id={`week-${group.key}`}
-        className="studio-shell rounded-2xl p-4 sm:p-5"
-      >
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+      <section id={`week-${group.key}`} className="studio-shell rounded-2xl p-4 sm:p-5">
+        <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-dashed border-[var(--line-strong)] pb-2">
           <h3 className="font-display text-base text-[var(--ink)]">
-            第 {group.week} 周
+            <span className="ink-underline">第 {group.week} 周</span>
           </h3>
           <span className="text-xs text-[var(--ink-soft)]">{weekDate}</span>
         </div>
-        <ul className="grid items-stretch gap-2 md:grid-cols-2">
+        <ul className="divide-y divide-dashed divide-[var(--line)]">
           {group.posts
             .slice()
             .sort(compareCalendarPosts)
@@ -268,6 +254,7 @@ export function CalendarBoard({
             <Button
               type="button"
               variant="outline"
+              className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
               disabled={planningWeek}
               onClick={() => generateMoreWeek()}
             >
@@ -284,7 +271,7 @@ export function CalendarBoard({
     const label = actionLabel(nextPost);
     return (
       <SwipeDeleteRow onDelete={() => setPendingDeleteId(nextPost.id)}>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--coral)] bg-[var(--paper)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[1.5px] border-[var(--coral)]/80 bg-[#fffdf9] p-4 shadow-[0_2.5px_0_rgba(95,129,100,0.2)]">
           <div className="min-w-0 flex-1">
             <p className="text-xs text-[var(--coral)]">
               下一篇 · {nextPost.status === "drafted" ? "已起草" : "待写"} · 第{" "}
@@ -311,14 +298,35 @@ export function CalendarBoard({
     group.posts.some((post) => post.id === nextPost?.id),
   );
   const frontierOnLastWeek = visibleOpenWeeks.length > 0;
+  const openCount = state.posts.length - publishedCount;
+  const activeWorkspaceLabel =
+    state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.label ||
+    state.persona.name ||
+    "我的手账";
 
   return (
     <div className="space-y-5">
+      <div className="studio-shell flex items-center gap-3.5 rounded-2xl px-4 py-3.5 sm:gap-4 sm:px-5">
+        <PersonaStamp presetId={state.persona.presetId} size="lg" tape />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <h2 className="font-display text-lg text-[var(--ink)]">
+              <span className="ink-underline">{activeWorkspaceLabel}</span>
+            </h2>
+            <span className="text-xs text-[var(--ink-soft)]">
+              已发 {publishedCount} 篇 · 待写 {openCount} 篇
+            </span>
+          </div>
+          <p className="mt-1 line-clamp-1 text-xs text-[var(--ink-soft)] sm:text-sm">
+            {state.persona.stage || state.persona.background}
+          </p>
+        </div>
+      </div>
 
       {publishedCount > 0 ? (
         <section ref={archiveRef} aria-label="已发布" className="space-y-3">
           {foldable ? (
-            <div className="studio-shell flex items-center justify-between gap-3 rounded-2xl px-4 py-3">
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--line)] py-3">
               <h2 className="font-display text-base text-[var(--ink)]">
                 已发布{" "}
                 <span className="text-xs font-normal text-[var(--ink-soft)]">
@@ -329,6 +337,7 @@ export function CalendarBoard({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
                 aria-expanded={publishedOpen}
                 onClick={() => togglePublished(!publishedOpen)}
               >
@@ -353,6 +362,7 @@ export function CalendarBoard({
               <Button
                 type="button"
                 variant="outline"
+                className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
                 onClick={() => togglePublished(false)}
               >
                 收起
@@ -379,6 +389,7 @@ export function CalendarBoard({
               <Button
                 type="button"
                 variant="outline"
+                className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
                 disabled={planningWeek}
                 onClick={() => generateMoreWeek()}
               >
@@ -392,6 +403,7 @@ export function CalendarBoard({
           <Button
             type="button"
             variant="outline"
+            className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
             disabled={planningWeek}
             onClick={() => generateMoreWeek()}
           >
@@ -404,6 +416,7 @@ export function CalendarBoard({
           <Button
             type="button"
             variant="outline"
+            className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
             disabled={planningWeek}
             onClick={() => generateMoreWeek()}
           >

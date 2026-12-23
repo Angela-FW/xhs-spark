@@ -46,7 +46,7 @@ export async function POST(req: Request) {
   const pillar = String(input.pillar || "").trim().slice(0, 20);
 
   const system = [
-    "你是小红书灵感润色编辑，把用户随手记的原话改写成可直接进笔记的口语片段。",
+    "你是灵感润色编辑，把用户随手记的原话改写成可直接进笔记的口语片段。",
     "硬性规则：",
     "1. 只输出润色后的正文，不要标题、标签、解释、前后缀。",
     "2. 必须改写措辞和节奏，禁止只加换行或把长句拆成原词短句。",

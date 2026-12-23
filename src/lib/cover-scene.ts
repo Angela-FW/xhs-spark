@@ -147,7 +147,7 @@ export function normalizeUserCoverPrompt(raw?: string): string {
   const t = raw?.trim() || "";
   if (!t) return "";
   if (
-    /^Xiaohongshu vertical cover/i.test(t) &&
+    /^(Xiaohongshu vertical cover|Vertical note cover)/i.test(t) &&
     /title:|body cues:|theme:/i.test(t)
   ) {
     return "";

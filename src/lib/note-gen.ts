@@ -215,7 +215,7 @@ function stripPeriod(text: string): string {
   return text.replace(/[。！？…]+$/, "").trim();
 }
 
-/** Turn planner jargon into speakable Xiaohongshu lines. */
+/** Turn planner jargon into speakable note lines. */
 export function humanAngle(angle: string): string {
   let text = angle.trim();
   text = text
@@ -717,7 +717,7 @@ export function generateNoteFromPost(
     tags,
     coverIdeas,
     coverPrompt: [
-      "Xiaohongshu vertical cover",
+      "Vertical note cover",
       titleForBody,
       pillarLabel(post.pillar),
       persona.name,

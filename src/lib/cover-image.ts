@@ -4,7 +4,7 @@ import { fitCoverToNoteSize } from "@/lib/cover-compose";
 import { distillCoverVisualPrompt, userPromptIgnoresNoteTopic } from "@/lib/cover-scene";
 import type { CreatorPersona } from "@/lib/persona";
 
-/** Xiaohongshu 3:4. Kolors returns 960x1280; we fit after generation. */
+/** Vertical 3:4 note cover. Kolors returns 960x1280; we fit after generation. */
 
 export type CoverCredentials = {
   siliconflowKey?: string;
@@ -48,7 +48,7 @@ export function buildImg2ImgPrompt(post: CalendarPost): string {
   return [
     buildCoverPrompt(post),
     "Keep the same person/face identity and main composition from the reference photo",
-    "Restyle as Xiaohongshu vertical cover, soft lighting, tasteful, no text",
+    "Restyle as vertical note cover, soft lighting, tasteful, no text",
   ].join(", ");
 }
 
@@ -60,7 +60,7 @@ function resolvePrompt(
   const custom = customPrompt?.trim();
   if (custom) {
     return forImg2Img
-      ? `${custom}. Keep the same person/face identity and main composition from the reference photo, Xiaohongshu vertical cover 3:4, no text overlay`
+      ? `${custom}. Keep the same person/face identity and main composition from the reference photo, vertical note cover 3:4, no text overlay`
       : custom;
   }
   return forImg2Img ? buildImg2ImgPrompt(post) : buildCoverPrompt(post);

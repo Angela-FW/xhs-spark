@@ -371,7 +371,7 @@ export async function composeTypographicCover(
 const NOTE_COVER_WIDTH = 1080;
 const NOTE_COVER_HEIGHT = 1440;
 
-/** Center-crop / scale any generated image to Xiaohongshu 3:4 (1080×1440). */
+/** Center-crop / scale any generated image to vertical 3:4 (1080×1440). */
 export async function fitCoverToNoteSize(imageUrl: string): Promise<string> {
   const width = NOTE_COVER_WIDTH;
   const height = NOTE_COVER_HEIGHT;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CalendarDays, Check, ChevronDown, Lightbulb, Settings } from "lucide-react";
+import { Check, ChevronDown, Settings } from "lucide-react";
 import { AppStoreProvider, useAppStore } from "@/components/app-store";
 import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { CalendarBoard } from "@/components/calendar-board";
@@ -39,10 +39,11 @@ import {
   type AppState,
 } from "@/lib/store";
 import { LAUNCH_PRESETS } from "@/lib/persona";
+import { PERSONA_ART, PersonaStamp } from "@/components/sketchbook-art";
 
 const TABS = [
-  { id: "calendar", label: "日历", Icon: CalendarDays },
-  { id: "insights", label: "灵感", Icon: Lightbulb },
+  { id: "calendar", label: "日历" },
+  { id: "insights", label: "灵感" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -84,8 +85,9 @@ function PersonaSwitcher({
         aria-expanded={open}
         aria-haspopup="listbox"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--ink-soft)]/25 bg-white/80 px-4 text-sm text-[var(--ink-soft)] hover:bg-white"
+        className="inline-flex h-10 items-center gap-2 rounded-full border border-[var(--line-strong)] bg-[#fffdf9] pl-2 pr-3.5 text-sm text-[var(--ink)] shadow-[0_2px_0_rgba(106,76,58,0.08)] hover:border-[var(--coral)]/50"
       >
+        <PersonaStamp presetId={active?.persona.presetId} size="xs" />
         <span className="max-w-[9.5rem] truncate">{active?.label ?? "选择人设"}</span>
         <ChevronDown
           className={`size-4 shrink-0 text-[var(--ink-soft)] transition-transform ${open ? "rotate-180" : ""}`}
@@ -94,7 +96,7 @@ function PersonaSwitcher({
       {open ? (
         <div
           role="listbox"
-          className="absolute right-0 z-50 mt-2 min-w-52 overflow-hidden rounded-xl border border-[var(--ink-soft)]/15 bg-white py-1 shadow-lg"
+          className="paper-sheet absolute right-0 z-50 mt-2 min-w-56 overflow-hidden rounded-2xl py-1.5"
         >
           {workspaces.map((w) => {
             const selected = w.id === activeId;
@@ -104,7 +106,7 @@ function PersonaSwitcher({
                 type="button"
                 role="option"
                 aria-selected={selected}
-                className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm ${
+                className={`flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-sm ${
                   selected
                     ? "bg-[var(--coral)]/10 text-[var(--coral-deep)]"
                     : "text-[var(--ink)] hover:bg-[var(--mist)]"
@@ -114,7 +116,10 @@ function PersonaSwitcher({
                   setOpen(false);
                 }}
               >
-                {w.label}
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <PersonaStamp presetId={w.persona.presetId} size="xs" />
+                  <span className="truncate">{w.label}</span>
+                </span>
                 {selected ? <Check className="size-4 shrink-0" /> : null}
               </button>
             );
@@ -126,13 +131,14 @@ function PersonaSwitcher({
                 <button
                   key={p.id}
                   type="button"
-                  className="flex w-full px-3 py-2 text-left text-sm text-[var(--ink)] hover:bg-[var(--mist)]"
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--ink)] hover:bg-[var(--mist)]"
                   onClick={() => {
                     setPendingLaunch(p);
                     setOpen(false);
                   }}
                 >
-                  {p.label}
+                  <PersonaStamp presetId={p.id} size="xs" />
+                  <span className="truncate">{p.label}</span>
                 </button>
               ))}
             </>
@@ -458,7 +464,6 @@ function PlannerInner() {
     ready: storeReady,
   } = useAppStore();
   const { authEnabled, user, openAuth, signOut, ready: authReady } = useAuth();
-  const [mounted, setMounted] = useState(false);
   const [cloudGateReady, setCloudGateReady] = useState(false);
   const [launching, setLaunching] = useState<{
     id: (typeof LAUNCH_PRESETS)[number]["id"];
@@ -468,10 +473,6 @@ function PlannerInner() {
   const needsOnboarding =
     bootReady &&
     (authEnabled ? !user || !state.activeWorkspaceId : !state.activeWorkspaceId);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   async function onSignOut() {
     await flushPlannerCloud();
@@ -527,9 +528,7 @@ function PlannerInner() {
 
   const heroSupport = launching
     ? `已选「${launching.label}」，正在为你排未来 4 周起号路线…`
-    : needsOnboarding
-      ? "选一个意向人设吧，我来跟你一起创作！"
-      : null;
+    : null;
 
   const showMainToolbar =
     bootReady && !needsOnboarding && !launching && !generateOpen && !personaOpen;
@@ -538,36 +537,22 @@ function PlannerInner() {
     <div className="relative">
       <CloudSyncBridge onGateReady={setCloudGateReady} />
       <CoverKeysSyncBridge />
-      <header className="hero-panel relative z-40 px-[max(1.25rem,4vw)] pb-4 pt-6 sm:pb-5 sm:pt-8">
-        <div className="pointer-events-none absolute inset-0 isolate overflow-hidden" aria-hidden>
-          <div className="hero-glow" />
-          <div className="hero-grain" />
-        </div>
-        <div
-          className={`relative z-10 mx-auto w-full max-w-7xl transition-all duration-700 ${
-            mounted ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
-          }`}
-        >
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex min-w-0 items-start gap-3">
+      <header className="app-header hero-panel relative z-40 px-[max(1.25rem,4vw)] pb-2 pt-5 sm:pt-7">
+        <div className="relative z-10 mx-auto w-full max-w-5xl">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex min-w-0 items-center gap-2.5">
               <img
                 src="/app-icon.png"
                 alt=""
-                width={40}
-                height={40}
-                className="mt-0.5 size-9 shrink-0 rounded-[10px] shadow-[0_10px_24px_-12px_rgba(194,41,54,0.7)] sm:size-10 sm:rounded-[12px]"
+                width={44}
+                height={44}
+                className="size-11 shrink-0 object-contain"
               />
               <div className="min-w-0">
-                <p className="brand-mark relative inline-block text-[clamp(1.5rem,5vw,2.25rem)] tracking-wide">
+                <p className="brand-mark text-[clamp(1.55rem,4.4vw,2rem)] tracking-wide">
                   灵感笔记
-                  <span
-                    className="absolute left-0 -bottom-0.5 h-0.5 w-10 rounded-full bg-[var(--coral)]"
-                    aria-hidden
-                  />
                 </p>
-                <h1 className="mt-3 text-sm text-[var(--ink-soft)] sm:text-base">
-                  创作管理你的灵感笔记
-                </h1>
+                <h1 className="sr-only">创作管理你的灵感笔记</h1>
               </div>
             </div>
             {authEnabled ? (
@@ -576,7 +561,7 @@ function PlannerInner() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="h-10 shrink-0 rounded-xl px-4"
+                  className="h-10 shrink-0 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
                   onClick={() => void onSignOut()}
                 >
                   退出 {user.email?.split("@")[0]}
@@ -585,7 +570,8 @@ function PlannerInner() {
                 <Button
                   type="button"
                   size="sm"
-                  className="h-10 shrink-0 rounded-[8px] bg-[var(--coral)] px-4 text-white hover:bg-[var(--coral-deep)]"
+                  variant="outline"
+                  className="h-10 shrink-0 rounded-full border-[var(--ink)]/25 bg-white/70 px-4"
                   onClick={() => openAuth("login")}
                 >
                   登录
@@ -595,22 +581,18 @@ function PlannerInner() {
           </div>
 
           {showMainToolbar ? (
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-              <nav className="flex rounded-full bg-white/80 p-1 shadow-sm">
+            <div className="mt-5 flex flex-wrap items-end justify-between gap-3 border-b border-[var(--line)] pb-3">
+              <nav className="flex items-center gap-5">
                 {TABS.map((t) => {
                   const active = tab === t.id;
                   return (
                     <button
                       key={t.id}
                       type="button"
+                      aria-current={active ? "page" : undefined}
                       onClick={() => setTab(t.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm transition ${
-                        active
-                          ? "bg-[var(--coral)] text-white"
-                          : "text-[var(--ink-soft)] hover:text-[var(--ink)]"
-                      }`}
+                      className="tab-link pb-0.5 text-sm font-medium"
                     >
-                      <t.Icon className="size-3.5" />
                       {t.label}
                     </button>
                   );
@@ -629,7 +611,7 @@ function PlannerInner() {
                     size="icon-sm"
                     variant="outline"
                     aria-label="人设设置"
-                    className="size-10 rounded-full"
+                    className="size-10 rounded-full border-[var(--ink)]/20 bg-white/70"
                     onClick={openPersona}
                   >
                     <Settings />
@@ -643,17 +625,19 @@ function PlannerInner() {
           ) : null}
 
           {(!bootReady && !generateOpen) || heroSupport ? (
-            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[var(--ink-soft)]">
+            <p className="mt-4 max-w-2xl text-sm leading-relaxed text-[var(--ink-soft)]">
               {!bootReady && !generateOpen ? "加载中…" : heroSupport}
             </p>
           ) : null}
         </div>
       </header>
 
-      <div className="mx-auto w-full max-w-7xl px-[max(1rem,4vw)]">
+      <div className="px-[max(1.25rem,4vw)] pt-5">
+      <div className="mx-auto w-full max-w-5xl">
         {generateOpen ? (
           <div className="result-enter pb-16">
             <GeneratePanel
+              key={JSON.stringify([user?.id, state.activeWorkspaceId, editingPostId])}
               postId={editingPostId}
               onClose={closeGenerate}
               onOpenPost={openGenerate}
@@ -678,19 +662,36 @@ function PlannerInner() {
           </div>
         ) : needsOnboarding ? (
           <div className="pb-16">
-            <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <h2 className="font-display text-[1.85rem] leading-tight text-[var(--ink)] sm:text-[2.15rem]">
+              <span className="ink-underline">想写点什么？</span>
+            </h2>
+            <p className="mt-3 text-sm leading-6 text-[var(--ink-soft)]">
+              选一个方向，规划未来 4 周的笔记
+            </p>
+            <ul className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
               {LAUNCH_PRESETS.map((p) => (
                 <li key={p.id}>
                   <button
                     type="button"
                     disabled={Boolean(launching)}
                     onClick={() => void onPickLaunch(p)}
-                    className="studio-shell h-full w-full rounded-2xl px-4 py-4 text-left transition hover:border-[var(--coral)] hover:bg-[var(--coral)]/5 disabled:opacity-60"
+                    className="choice-tile flex h-full w-full flex-col overflow-hidden rounded-2xl text-center disabled:opacity-60"
                   >
-                    <p className="font-medium text-[var(--ink)]">{p.label}</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--ink-soft)]">
-                      {p.blurb}
-                    </p>
+                    {PERSONA_ART[p.id] ? (
+                      <img
+                        src={PERSONA_ART[p.id]}
+                        alt=""
+                        className="persona-art"
+                      />
+                    ) : null}
+                    <span className="px-3 pb-3.5 pt-2.5">
+                      <span className="block text-[0.95rem] font-medium text-[var(--ink)]">
+                        {p.label}
+                      </span>
+                      <span className="mt-1 block text-xs leading-5 text-[var(--ink-soft)]">
+                        {p.blurb}
+                      </span>
+                    </span>
                   </button>
                 </li>
               ))}
@@ -698,8 +699,14 @@ function PlannerInner() {
           </div>
         ) : personaOpen ? (
           <div className="result-enter pb-16">
-            <div className="studio-shell sticky top-2 z-20 -mt-2 mb-5 flex items-center justify-between gap-3 rounded-2xl p-2">
-              <Button type="button" size="sm" variant="outline" onClick={closePersona}>
+            <div className="app-toolbar sticky top-2 z-20 mb-5 flex items-center justify-between gap-3 rounded-2xl px-3 py-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
+                onClick={closePersona}
+              >
                 ← 返回
               </Button>
               <p className="pr-2 text-sm text-[var(--ink-soft)]">人设配置</p>
@@ -716,6 +723,7 @@ function PlannerInner() {
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

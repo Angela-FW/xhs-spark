@@ -43,7 +43,7 @@ if gh repo view "$OWNER/$REPO_NAME" >/dev/null 2>&1; then
     git remote add github "https://github.com/$OWNER/$REPO_NAME.git"
   fi
 else
-  gh repo create "$OWNER/$REPO_NAME" --public --description "重启笔记：小红书文案 + 内容规划" --source=. --remote=github
+  gh repo create "$OWNER/$REPO_NAME" --public --description "灵感笔记：图文文案 + 内容规划" --source=. --remote=github
 fi
 
 echo

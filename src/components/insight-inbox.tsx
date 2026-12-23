@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useAppStore } from "@/components/app-store";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { InsightSpotArt } from "@/components/sketchbook-art";
 import { polishInsightCards } from "@/lib/insight-ai";
 import { processInsights, recommendPostsForInsight } from "@/lib/insights";
 import { insightPlaceholderForPersona, pillarLabel } from "@/lib/persona";
@@ -63,10 +64,19 @@ export function InsightInbox() {
   return (
     <div className="space-y-5">
       <div className="studio-shell rounded-2xl p-5">
-        <h3 className="font-display text-lg text-[var(--ink)]">灵感收集箱</h3>
-        <p className="mt-1 text-sm text-[var(--ink-soft)]">
-          不定期粘贴零散想法。我会帮你润色措辞，并优先推荐到还没发布、更靠前的笔记。
-        </p>
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h3 className="font-display text-lg text-[var(--ink)]">
+              <span className="ink-underline">灵感收集箱</span>
+            </h3>
+            <p className="mt-1 text-sm text-[var(--ink-soft)]">
+              不定期粘贴零散想法。我会帮你润色措辞，并优先推荐到还没发布、更靠前的笔记。
+            </p>
+          </div>
+          {insights.length > 0 ? (
+            <InsightSpotArt className="hidden h-18 w-24 shrink-0 sm:block" />
+          ) : null}
+        </div>
         <div className="mt-4 space-y-2">
           <Label htmlFor="insight-raw">近期感悟</Label>
           <Textarea
@@ -74,19 +84,19 @@ export function InsightInbox() {
             value={raw}
             onChange={(e) => setRaw(e.target.value)}
             placeholder={insightPlaceholderForPersona(state.persona)}
-            className="min-h-32 bg-white/80"
+            className="min-h-32 rounded-2xl border-[var(--line)] bg-[#fffdfb]"
             disabled={busy}
           />
         </div>
         {error ? (
-          <p className="mt-2 text-sm text-[var(--coral)]" role="alert">
+          <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
             {error}
           </p>
         ) : null}
         <div className="mt-4 flex justify-end">
           <Button
             type="button"
-            className="bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
+            className="h-10 rounded-full bg-[var(--coral)] px-5 text-white hover:bg-[var(--coral-deep)]"
             disabled={busy}
             onClick={() => void onProcess()}
           >
@@ -96,16 +106,17 @@ export function InsightInbox() {
       </div>
 
       {!insights.length ? (
-        <div className="empty-panel rounded-2xl px-6 py-10 text-center text-sm text-[var(--ink-soft)]">
-          还没有感悟。贴一段真实想法过来即可。
+        <div className="studio-shell rounded-2xl px-6 py-9 text-center text-sm text-[var(--ink-soft)]">
+          <InsightSpotArt className="mx-auto mb-2 h-20 w-28" />
+          <p>还没有感悟。贴一段真实想法过来即可。</p>
         </div>
       ) : (
-        <ul className="space-y-4">
+        <ul className="divide-y divide-[var(--line)] border-y border-[var(--line)]">
           {insights.map((insight) => {
             const recs = recommendPostsForInsight(insight, state.posts);
             const submittedAt = insightSubmittedAt(insight.createdAt, insight.id);
             return (
-              <li key={insight.id} className="studio-shell rounded-2xl p-4 sm:p-5">
+              <li key={insight.id} className="py-5">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--coral)]">
                   <span>{pillarLabel(insight.pillar)}</span>
                   {submittedAt ? (
@@ -135,7 +146,7 @@ export function InsightInbox() {
                     recs.map(({ post, reason }) => (
                       <div
                         key={post.id}
-                        className="flex flex-wrap items-center gap-2 rounded-xl bg-white/70 px-3 py-2 text-sm"
+                        className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--line)] bg-[#fffdfb] px-3 py-2 text-sm"
                       >
                         <span className="text-[var(--ink)]">
                           第{post.week}周 · {post.titleHint}
@@ -145,7 +156,7 @@ export function InsightInbox() {
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="ml-auto"
+                          className="ml-auto h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
                           disabled={insight.assignedPostIds.includes(post.id)}
                           onClick={() => assignInsight(insight.id, post.id)}
                         >

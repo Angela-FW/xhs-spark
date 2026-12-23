@@ -42,6 +42,7 @@ export function syncFingerprint(state: AppState): string {
           titleHint: p.titleHint,
           body: p.draft?.body ?? "",
           titles: p.draft?.titles ?? [],
+          titleIndex: p.draft?.titleIndex ?? 0,
           extra: p.draft?.extra ?? "",
           hasCover: Boolean(p.draft?.hasCover),
           coverUpdatedAt: p.draft?.coverUpdatedAt ?? "",
@@ -126,9 +127,9 @@ function mergeDrafts(a?: PostDraft, b?: PostDraft): PostDraft | undefined {
       coverUpdatedAt && coverUpdatedAt === (b.coverUpdatedAt ?? "") ? b : a;
     return {
       ...primary,
-      hasCover: Boolean(a.hasCover || b.hasCover),
+      hasCover: coverUpdatedAt ? coverSource.hasCover : Boolean(a.hasCover || b.hasCover),
       coverUpdatedAt,
-      coverPrompt: coverUpdatedAt ? coverSource.coverPrompt : primary.coverPrompt,
+      coverPrompt: primary.coverPrompt,
     };
   }
   const aBody = a.body?.trim().length ?? 0;
@@ -171,10 +172,12 @@ function mergeCollectionFields(
 function richerPost(a: CalendarPost, b: CalendarPost): CalendarPost {
   const winner = postWeight(a) >= postWeight(b) ? a : b;
   const other = winner === a ? b : a;
+  const draft = mergeDrafts(winner.draft, other.draft);
   return {
     ...winner,
     ...mergeCollectionFields(a, b),
-    draft: mergeDrafts(winner.draft, other.draft),
+    titleHint: draft?.editedAt ? draft.titles[draft.titleIndex]?.trim() || winner.titleHint : winner.titleHint,
+    draft,
   };
 }
 

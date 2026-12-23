@@ -65,7 +65,7 @@ export function FeedbackPanel() {
         <div>
           <h3 className="font-display text-lg text-[var(--ink)]">数据 + 看法</h3>
           <p className="mt-1 text-sm text-[var(--ink-soft)]">
-            不定期录入小红书数据与你的判断。系统会先改未来规划预览，等你确认。
+            不定期录入笔记数据与你的判断。系统会先改未来规划预览，等你确认。
           </p>
         </div>
 
@@ -147,7 +147,7 @@ export function FeedbackPanel() {
         </div>
 
         {error ? (
-          <p className="text-sm text-[var(--coral)]" role="alert">
+          <p className="text-sm text-[var(--danger)]" role="alert">
             {error}
           </p>
         ) : null}

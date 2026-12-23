@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, ImageIcon, RefreshCw, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, Copy, RefreshCw, Sparkles } from "lucide-react";
 import { useAppStore } from "@/components/app-store";
+import { CoverCanvasSpotArt, PersonaStamp } from "@/components/sketchbook-art";
+import { EditorAssistant, type AssistantHandle } from "./editor-assistant";
+import type { EditValue } from "@/lib/editor-assistant";
 import { useAuth } from "@/components/auth-provider";
 import { flushPlannerCloud } from "@/lib/cloud-state";
 import {
@@ -21,29 +24,18 @@ import {
   earlierNotesInCollection,
   firstSeriesCoverPost,
 } from "@/lib/collection-series";
-import { collectDiaryCoverFacts, composeDiarySeriesCover } from "@/lib/diary-cover";
-import { coverSeriesKind, RESTART_SERIES_PLATE } from "@/lib/restart-cover";
+import { coverSeriesKind } from "@/lib/restart-cover";
 import { generateNoteBodyForPost } from "@/lib/note-ai";
 import { reflectPersonaFromNotes } from "@/lib/persona-reflect";
-import { generateCoverFromSeries, generateCoverImage } from "@/lib/cover-image";
 import {
+  deleteCoverImage,
   loadCoverImageUrl,
   persistCoverImage,
-  readCoverBlob,
 } from "@/lib/cover-persist";
 import {
   hasUsableCoverKeys,
-  loadCoverKeys,
-  toCoverCredentials,
   usesLocalCoverFallback,
 } from "@/lib/cover-keys";
-import {
-  composeTypographicCover,
-  extractCoverTextRequest,
-  overlayCoverText,
-  parseCoverBrief,
-  shouldUseLocalTypographicCover,
-} from "@/lib/cover-compose";
 import {
   coverPromptPlaceholderForPersona,
   pillarLabel,
@@ -100,14 +92,6 @@ function keepEditableInView(el: HTMLElement) {
   window.setTimeout(align, 350);
 }
 
-function coverFailureText(err: unknown, fallback: string): string {
-  const message = err instanceof Error ? err.message : fallback;
-  if (/load failed|failed to fetch|networkerror/i.test(message)) {
-    return "图片已经生成，但手机浏览器没有读入这张图。请再点一次生成封面。";
-  }
-  return message || fallback;
-}
-
 function CopyBtn({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -115,6 +99,7 @@ function CopyBtn({ text, label }: { text: string; label?: string }) {
       type="button"
       size="sm"
       variant="outline"
+      className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
       onClick={async () => {
         await navigator.clipboard.writeText(text);
         setCopied(true);
@@ -141,28 +126,43 @@ export function GeneratePanel({
   const lookupId = postId ?? state.selectedPostId;
   const post =
     state.posts.find((p) => p.id === lookupId) ??
-    state.workspaces.flatMap((w) => w.posts).find((p) => p.id === lookupId) ??
     null;
-  const [draftExtra, setDraftExtra] = useState("");
-  const [note, setNote] = useState<GeneratedNote | null>(null);
-  const [titleIndex, setTitleIndex] = useState(0);
+  // PlannerInner keys this editor by account, workspace and post. Only a new
+  // note needs an initial generation; a restored empty body is intentional.
+  const [draftExtra, setDraftExtra] = useState(post?.draft?.extra ?? "");
+  const [note, setNote] = useState<GeneratedNote | null>(() => {
+    if (!post) return null;
+    if (post.draft) return {
+      titles: post.draft.titles?.length ? post.draft.titles : [post.titleHint],
+      body: post.draft.body,
+      tags: post.draft.tags ?? [],
+      coverIdeas: [],
+      coverPrompt: "",
+    };
+    const shell = generateNoteFromPost(post, state.persona, "");
+    const picked = readableTitleOptions(post, state.persona, shell.titles);
+    return { ...shell, titles: picked.titles, body: "" };
+  });
+  const [titleIndex, setTitleIndex] = useState(post?.draft?.titleIndex ?? 0);
   const [titleSeed, setTitleSeed] = useState(0);
   const [bodySeed, setBodySeed] = useState(0);
-  const [seed, setSeed] = useState(0);
-  const [coverPrompt, setCoverPrompt] = useState("");
-  const [resultUrl, setResultUrl] = useState<string | null>(null);
+  const assistant = useRef<AssistantHandle>(null);
+  const [coverPrompt, setCoverPrompt] = useState(post?.draft?.coverPrompt ?? "");
+  const [loadedCover, setLoadedCover] = useState<{ key: string; url: string | null } | null>(null);
+  const coverKey = JSON.stringify([post?.id, post?.draft?.coverUpdatedAt, !!post?.draft?.hasCover]);
+  const cleared = post?.draft?.hasCover === false && !!post.draft.coverUpdatedAt;
+  const resultUrl = !cleared && loadedCover?.key === coverKey ? loadedCover.url : null;
+  const coverReady = cleared || (loadedCover?.key === coverKey && (!!resultUrl || !post?.draft?.hasCover));
   const [busy, setBusy] = useState(false);
-  const [bodyBusy, setBodyBusy] = useState(false);
+  const [bodyBusy, setBodyBusy] = useState(!!post && !post.draft && post.status !== "published");
   const [genError, setGenError] = useState<string | null>(null);
   const [bodyHint, setBodyHint] = useState<string | null>(null);
   const [justGenerated, setJustGenerated] = useState(false);
   const [keysModalOpen, setKeysModalOpen] = useState(false);
-  const [keysTick, setKeysTick] = useState(0);
+  const [, setKeysTick] = useState(0);
   const [localEnvReady, setLocalEnvReady] = useState(false);
-  const [pendingCoverSeed, setPendingCoverSeed] = useState<number | null>(null);
   const [confirmPublish, setConfirmPublish] = useState(false);
   const [saving, setSaving] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
   const bodyReqId = useRef(0);
   const requireAuthRef = useRef(requireAuth);
   const draftExtraRef = useRef(draftExtra);
@@ -176,29 +176,36 @@ export function GeneratePanel({
   const personaRef = useRef(state.persona);
   const postsRef = useRef(state.posts);
   const collectionsRef = useRef(state.collections);
-  const coverPersistRef = useRef(Promise.resolve());
-  const coverBlobRef = useRef<Blob | null>(null);
-  const coverCloudOkRef = useRef(false);
+  const mounted = useRef(false);
   const resultUrlRef = useRef(resultUrl);
   const persistTimerRef = useRef<number>(0);
   const editorDirtyRef = useRef(false);
   const editGenRef = useRef(0);
-  const bodyTouchedRef = useRef(false);
-  const appliedExtraRef = useRef("");
+  const bodyTouchedRef = useRef(!!post?.draft?.userEdited);
+  const [appliedExtra, setAppliedExtra] = useState(post?.draft?.extra ?? "");
   const snapshotRef = useRef<() => OpenEditorSnapshot | null>(() => null);
-  requireAuthRef.current = requireAuth;
-  draftExtraRef.current = draftExtra;
-  coverPromptRef.current = coverPrompt;
-  noteRef.current = note;
-  postRef.current = post;
-  titleIndexRef.current = titleIndex;
-  saveDraftRef.current = saveDraft;
-  insightsRef.current = state.insights;
-  personaRef.current = state.persona;
-  postsRef.current = state.posts;
-  collectionsRef.current = state.collections ?? [];
-  resultUrlRef.current = resultUrl;
+  useLayoutEffect(() => {
+    requireAuthRef.current = requireAuth;
+    draftExtraRef.current = draftExtra;
+    coverPromptRef.current = coverPrompt;
+    noteRef.current = note;
+    postRef.current = post;
+    titleIndexRef.current = titleIndex;
+    saveDraftRef.current = saveDraft;
+    insightsRef.current = state.insights;
+    personaRef.current = state.persona;
+    postsRef.current = state.posts;
+    collectionsRef.current = state.collections ?? [];
+    resultUrlRef.current = resultUrl;
+  });
   const hasCoverKey = hasUsableCoverKeys();
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const sync = () => setKeysTick((n) => n + 1);
@@ -224,105 +231,12 @@ export function GeneratePanel({
 
   useEffect(() => {
     const currentPost = postRef.current;
+    if (!currentPost || currentPost.draft || currentPost.status === "published") return;
     const persona = personaRef.current;
-    setTitleSeed(0);
-    setBodySeed(0);
-    setSeed(0);
-    setGenError(null);
-    setBodyHint(null);
-    setJustGenerated(false);
-    setBodyBusy(false);
     const reqId = ++bodyReqId.current;
-    editorDirtyRef.current = false;
-    bodyTouchedRef.current = Boolean(currentPost?.draft?.userEdited);
-    appliedExtraRef.current = currentPost?.draft?.extra ?? "";
-    window.clearTimeout(persistTimerRef.current);
-
-    if (currentPost?.draft?.body?.trim() && currentPost.draft) {
-      const picked = readableTitleOptions(
-        currentPost,
-        persona,
-        currentPost.draft.titles?.length
-          ? currentPost.draft.titles
-          : [currentPost.titleHint],
-        currentPost.draft.titleIndex ?? 0,
-      );
-      setNote({
-        titles: picked.titles,
-        body: currentPost.draft.body,
-        tags: currentPost.draft.tags ?? [],
-        coverIdeas: [],
-        coverPrompt: "",
-      });
-      setTitleIndex(picked.titleIndex);
-      setDraftExtra(currentPost.draft.extra ?? "");
-      if (picked.replaced && currentPost.status !== "published") {
-        saveDraft(currentPost.id, {
-          titles: picked.titles,
-          titleIndex: picked.titleIndex,
-          body: currentPost.draft.body,
-          tags: currentPost.draft.tags ?? [],
-          extra: currentPost.draft.extra,
-          coverPrompt: currentPost.draft.coverPrompt,
-          userEdited: currentPost.draft.userEdited,
-        });
-      }
-      return;
-    }
-
-    if (currentPost?.status === "published") {
-      const shell = generateNoteFromPost(
-        currentPost,
-        persona,
-        currentPost.draft?.extra ?? "",
-      );
-      const picked = readableTitleOptions(
-        currentPost,
-        persona,
-        currentPost.draft?.titles?.length ? currentPost.draft.titles : shell.titles,
-        currentPost.draft?.titleIndex ?? 0,
-      );
-      setNote({
-        ...shell,
-        titles: picked.titles,
-        body: currentPost.draft?.body ?? "",
-        tags: currentPost.draft?.tags ?? shell.tags,
-      });
-      setTitleIndex(picked.titleIndex);
-      setDraftExtra(currentPost.draft?.extra ?? "");
-      return;
-    }
-
-    if (!currentPost) {
-      setNote(null);
-      setTitleIndex(0);
-      setDraftExtra("");
-      return;
-    }
-
-    const shell = generateNoteFromPost(
-      currentPost,
-      persona,
-      currentPost.draft?.extra ?? "",
-    );
-    const picked = readableTitleOptions(
-      currentPost,
-      persona,
-      currentPost.draft?.titles?.length ? currentPost.draft.titles : shell.titles,
-      currentPost.draft?.titleIndex ?? 0,
-    );
-    const keepTitles = picked.titles;
-    setNote({ ...shell, titles: keepTitles, body: "" });
-    setTitleIndex(picked.titleIndex);
-    setDraftExtra(currentPost.draft?.extra ?? "");
-    setBodyBusy(true);
-    setBodyHint("正在用模型生成正文…");
-
-    const title =
-      keepTitles[picked.titleIndex] ??
-      keepTitles[0] ??
-      currentPost.titleHint;
-    const extra = currentPost.draft?.extra ?? "";
+    const keepTitles = noteRef.current?.titles ?? [currentPost.titleHint];
+    const title = keepTitles[0] ?? currentPost.titleHint;
+    const generation = editGenRef.current;
     const targetPost = currentPost;
     const insightFacts = insightsRef.current.map((i) => ({
       id: i.id,
@@ -338,8 +252,10 @@ export function GeneratePanel({
 
     void (async () => {
       if (!(await requireAuthRef.current())) {
-        if (reqId !== bodyReqId.current) return;
-        setNote({ ...shell, titles: keepTitles });
+        if (!mounted.current || reqId !== bodyReqId.current) return;
+        if (!postRef.current?.draft && editGenRef.current === generation) {
+          setNote({ ...generateNoteFromPost(currentPost, persona, ""), titles: keepTitles });
+        }
         setBodyBusy(false);
         setBodyHint("未登录，暂用本地草稿；登录后可点「生成正文」用模型重写");
         return;
@@ -348,7 +264,7 @@ export function GeneratePanel({
         const { note: next, result } = await generateNoteBodyForPost(
           targetPost,
           persona,
-          draftExtraRef.current || extra,
+          draftExtraRef.current,
           title,
           0,
           keepTitles,
@@ -357,12 +273,16 @@ export function GeneratePanel({
           false,
           series,
         );
-        if (reqId !== bodyReqId.current) return;
+        if (!mounted.current || reqId !== bodyReqId.current) return;
+        if (postRef.current?.draft || editGenRef.current !== generation) {
+          setBodyHint("笔记已变动，已保留最新内容。");
+          return;
+        }
         setNote(next);
         setJustGenerated(true);
         if (targetPost.status !== "published") {
           bodyTouchedRef.current = false;
-          appliedExtraRef.current = draftExtraRef.current;
+          setAppliedExtra(draftExtraRef.current);
           const drafted = saveDraftRef.current(targetPost.id, {
             titles: next.titles,
             titleIndex: titleIndexRef.current,
@@ -451,12 +371,7 @@ export function GeneratePanel({
   }, [post, incomingDraftKey, bodyBusy]);
 
   useEffect(() => {
-    setCoverPrompt(post?.draft?.coverPrompt ?? "");
-    resultUrlRef.current = null;
-    coverBlobRef.current = null;
-    coverCloudOkRef.current = false;
-    setResultUrl(null);
-    if (!post?.id) return;
+    if (!post?.id || cleared) return;
     const postId = post.id;
     let cancelled = false;
     void loadCoverImageUrl(postId)
@@ -465,10 +380,7 @@ export function GeneratePanel({
           if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
           return;
         }
-        if (url) {
-          resultUrlRef.current = url;
-          setResultUrl(url);
-        }
+        setLoadedCover({ key: coverKey, url });
       })
       .catch((err) => {
         console.error("load cover failed", err);
@@ -476,7 +388,7 @@ export function GeneratePanel({
     return () => {
       cancelled = true;
     };
-  }, [post?.id]);
+  }, [post?.id, coverKey, cleared]);
 
   useEffect(() => {
     return () => {
@@ -529,12 +441,14 @@ export function GeneratePanel({
       },
     };
   }
-  snapshotRef.current = readSnapshot;
+  useLayoutEffect(() => {
+    snapshotRef.current = readSnapshot;
+  });
 
   const persistDraft = useCallback(() => {
     const current = postRef.current;
     const snap = snapshotRef.current();
-    if (!current || !snap) return;
+    if (!current || !snap?.dirty) return;
     const gen = editGenRef.current;
     const draft = snap.draft;
     const extra = draft.extra?.trim() || undefined;
@@ -580,111 +494,74 @@ export function GeneratePanel({
     persistTimerRef.current = window.setTimeout(() => persistDraft(), 500);
   }
 
-  function writeCoverDraft(
-    postId: string,
-    hasCover = true,
-    coverUpdatedAt?: string,
-  ) {
+  async function applySuggestion(value: EditValue) {
     const current = postRef.current;
-    const currentNote = noteRef.current;
-    if (!currentNote || !current || current.status === "published") return;
-    return saveDraftRef.current(postId, {
-      titles: currentNote.titles,
-      titleIndex: titleIndexRef.current,
-      body: currentNote.body,
-      tags: currentNote.tags,
-      extra: draftExtraRef.current,
-      coverPrompt: coverPromptRef.current,
-      hasCover,
-      coverUpdatedAt,
-    });
-  }
-
-  function rememberCover(postId: string, url: string) {
-    coverCloudOkRef.current = false;
-    const task = (async () => {
-      let blob = coverBlobRef.current;
-      if (!blob) {
-        blob = await readCoverBlob(url);
-        coverBlobRef.current = blob;
+    if (!current || current.status === "published" || !mounted.current || !noteRef.current) {
+      throw new Error("当前笔记已无法编辑。");
+    }
+    setGenError(null);
+    let stamp = current.draft?.coverUpdatedAt;
+    if (value.kind === "cover") {
+      setBusy(true);
+      try {
+        if (value.image) stamp = await persistCoverImage(current.id, value.image);
+        else {
+          await deleteCoverImage(current.id, true);
+          stamp = new Date().toISOString();
+        }
+      } finally {
+        setBusy(false);
       }
-      const updatedAt = await persistCoverImage(postId, blob);
-      coverCloudOkRef.current = true;
-      writeCoverDraft(postId, true, updatedAt);
-    })().catch((err) => {
-      coverCloudOkRef.current = false;
-      console.error("persist cover failed", err);
-      setGenError(
-        err instanceof Error
-          ? err.message
-          : "封面已生成，但保存失败，离开后可能丢失",
-      );
-      throw err;
-    });
-    coverPersistRef.current = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+    }
+    const live = postRef.current;
+    if (!mounted.current || live?.id !== current.id || live.status === "published") {
+      throw new Error("笔记已切换。");
+    }
+    window.clearTimeout(persistTimerRef.current);
+    const original = noteRef.current;
+    const next = value.kind === "body" ? { ...original, body: value.body } :
+      value.kind === "titles" ? { ...original, titles: value.titles } : original;
+    const index = value.kind === "titles" ? value.titleIndex : titleIndexRef.current;
+    const prompt = value.kind === "cover" ? value.prompt : coverPromptRef.current;
+    const edited = value.kind === "body" ? value.userEdited : bodyTouchedRef.current;
+    const saved = saveDraft(current.id, {
+      titles: next.titles, body: next.body, tags: next.tags, titleIndex: index,
+      extra: draftExtraRef.current, coverPrompt: prompt, userEdited: edited,
+      hasCover: value.kind === "cover" ? !!value.image : !!(resultUrlRef.current || live.draft?.hasCover),
+      coverUpdatedAt: stamp,
+    }).posts.find((p) => p.id === current.id);
+    if (!saved?.draft) throw new Error("笔记未保存。");
+    postRef.current = saved;
+    editorDirtyRef.current = false;
+    bodyTouchedRef.current = edited;
+    noteRef.current = next;
+    titleIndexRef.current = index;
+    coverPromptRef.current = prompt;
+    setNote(next);
+    setTitleIndex(index);
+    setCoverPrompt(prompt);
+    if (value.kind === "body") setAppliedExtra(draftExtraRef.current);
+    setBodyHint(null);
+    setJustGenerated(false);
+    return saved.draft;
   }
 
-  async function showGeneratedCover(postId: string, url: string, knownBlob?: Blob) {
-    coverCloudOkRef.current = false;
-    if (resultUrlRef.current?.startsWith("blob:") && resultUrlRef.current !== url) {
-      URL.revokeObjectURL(resultUrlRef.current);
-    }
-    resultUrlRef.current = url;
-    setResultUrl(url);
-    try {
-      const blob = knownBlob ?? (await readCoverBlob(url));
-      coverBlobRef.current = blob;
-      void rememberCover(postId, url);
-    } catch (err) {
-      console.error("read generated cover", err);
-      setGenError("封面已经生成，显示在下面。若离开页面后丢了，再点一次生成封面。");
-    }
-  }
-
-  async function persistAndClose(opts?: { requireCloud?: boolean }) {
-    persistDraft();
-    const current = postRef.current;
-    const requireCloud = opts?.requireCloud ?? Boolean(user);
+  async function persistAndClose() {
     setSaving(true);
     try {
-      await coverPersistRef.current;
-      if (current && coverBlobRef.current && !coverCloudOkRef.current) {
-        const updatedAt = await persistCoverImage(
-          current.id,
-          coverBlobRef.current,
-        );
-        coverCloudOkRef.current = true;
-        writeCoverDraft(current.id, true, updatedAt);
-      }
+      persistDraft();
+      if (user) await flushPlannerCloud();
+      onClose?.();
     } catch (err) {
-      console.error("persist cover failed", err);
-      setGenError(
-        err instanceof Error
-          ? err.message
-          : "封面未同步到云端，请检查网络后重试",
-      );
-      if (requireCloud) return;
+      setGenError(err instanceof Error ? err.message : "未保存，请重试。");
     } finally {
       setSaving(false);
     }
-    onClose?.();
   }
 
   useEffect(() => {
     const onPageHide = () => {
       persistDraft();
-      const current = postRef.current;
-      const blob = coverBlobRef.current;
-      if (current && blob && !coverCloudOkRef.current) {
-        void persistCoverImage(current.id, blob).then((updatedAt) => {
-          coverCloudOkRef.current = true;
-          writeCoverDraft(current.id, true, updatedAt);
-        });
-      }
     };
     const onVis = () => {
       if (document.visibilityState === "hidden") persistDraft();
@@ -705,318 +582,81 @@ export function GeneratePanel({
     note?.titles[titleIndex] ?? note?.titles[0] ?? post?.titleHint ?? "";
 
   function updateTitle(index: number, value: string, composing = false) {
-    let changed = false;
-    setNote((prev) => {
-      if (!prev) return prev;
-      const current = prev.titles[index] ?? "";
-      const next = limitTitleInput(current, value, composing);
-      if (!composing && next === current) return prev;
-      changed = true;
-      const updated = {
-        ...prev,
-        titles: prev.titles.map((t, i) => (i === index ? next : t)),
-      };
-      noteRef.current = updated;
-      return updated;
-    });
-    if (!changed) return;
-    editorDirtyRef.current = true;
+    const prev = noteRef.current;
+    if (!prev) return;
+    const current = prev.titles[index] ?? "";
+    const next = limitTitleInput(current, value, composing);
+    if (next === current) return;
+    noteRef.current = { ...prev, titles: prev.titles.map((t, i) => i === index ? next : t) };
+    setNote(noteRef.current);
     schedulePersistDraft();
   }
 
   function updateBody(value: string) {
-    editorDirtyRef.current = true;
+    const prev = noteRef.current;
+    if (!prev) return;
     bodyTouchedRef.current = true;
-    setNote((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, body: value };
-      noteRef.current = next;
-      return next;
-    });
+    noteRef.current = { ...prev, body: value };
+    setNote(noteRef.current);
     schedulePersistDraft();
   }
 
-  async function applyBodyForTitle(
-    title: string,
-    nextBodySeed: number,
-    preserveUserEdit = false,
-  ) {
-    if (!post) return;
-    if (!(await requireAuth())) return;
-    const extra = draftExtraRef.current;
-    const currentNote = noteRef.current;
-    const previousBody = currentNote?.body?.trim() || undefined;
-    const keepUserText = Boolean(preserveUserEdit && previousBody);
-    const insightFacts = insightsRef.current.map((i) => ({
-      id: i.id,
-      raw: i.raw,
-      polished: i.polished,
-      assignedPostIds: i.assignedPostIds,
-    }));
-    const series = earlierNotesInCollection(
-      post,
-      state.posts,
-      state.collections ?? [],
-    );
-    if (currentNote) {
-      saveDraft(post.id, {
-        titles: currentNote.titles,
-        titleIndex,
-        body: currentNote.body,
-        tags: currentNote.tags,
-        extra,
-        coverPrompt: coverPromptRef.current,
-        userEdited: bodyTouchedRef.current,
-      });
-    }
-    const reqId = ++bodyReqId.current;
-    setBodyBusy(true);
-    setBodyHint(keepUserText ? "正在把补充写进正文…" : "正在生成正文…");
-    setGenError(null);
-    try {
-      const { note: next, result } = await generateNoteBodyForPost(
-        post,
-        state.persona,
-        extra,
-        title,
-        nextBodySeed,
-        currentNote?.titles,
-        previousBody,
-        insightFacts,
-        keepUserText,
-        series,
-      );
-      if (reqId !== bodyReqId.current) return;
-      noteRef.current = next;
-      editorDirtyRef.current = false;
-      setNote(next);
-      setJustGenerated(true);
-      bodyTouchedRef.current = keepUserText;
-      appliedExtraRef.current = extra;
-      const savedState = saveDraft(post.id, {
-        titles: next.titles,
-        titleIndex,
-        body: next.body,
-        tags: next.tags,
-        extra,
-        coverPrompt: coverPromptRef.current,
-        userEdited: keepUserText,
-      });
-      const savedPost = savedState.posts.find((item) => item.id === post.id);
-      if (savedPost) postRef.current = savedPost;
-      const followed =
-        series?.sections?.length && result.source === "ai"
-          ? `，并沿用「${series.name}」的章节`
-          : series && result.source === "ai"
-            ? `，并接上合集「${series.name}」`
-            : "";
-      if (keepUserText && result.source === "local") {
-        setBodyHint(result.error || "没能把补充写进去，已保留你改过的正文");
-      } else if (keepUserText) {
-        setBodyHint(`已把补充写进正文，你改过的内容还在${followed}`);
-      } else if (result.source === "ai") {
-        setBodyHint(
-          result.attempts > 1
-            ? `已用模型生成（第 ${result.attempts} 次成功）${followed}`
-            : `已用模型生成${followed}`,
-        );
-      } else {
-        setBodyHint(
-          `模型连续 ${result.attempts} 次失败，已改用本地模板${
-            series ? "，没能接上合集前文" : ""
-          }${result.error ? `：${result.error}` : ""}`,
-        );
-      }
-      window.setTimeout(() => {
-        bodyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 50);
-    } finally {
-      if (reqId === bodyReqId.current) setBodyBusy(false);
-    }
+  function trackSelection(el: HTMLTextAreaElement) {
+    const { selectionStart: start, selectionEnd: end } = el;
+    assistant.current?.select(end > start ? { start, end } : null);
   }
 
   function selectTitle(index: number) {
-    if (!post || !note) {
-      setTitleIndex(index);
-      return;
-    }
     if (index === titleIndex) return;
-    const title = note.titles[index] ?? selectedTitle;
+    titleIndexRef.current = index;
     setTitleIndex(index);
-    const nextBodySeed = bodySeed + 1;
-    setBodySeed(nextBodySeed);
-    void applyBodyForTitle(title, nextBodySeed);
+    schedulePersistDraft();
   }
 
   function runGenerateCopy() {
-    if (!post || bodyBusy) return;
+    if (!post || !note || bodyBusy) return;
     const extra = draftExtraRef.current.trim();
     const preserve =
       (bodyTouchedRef.current || Boolean(post.draft?.userEdited)) &&
       Boolean(noteRef.current?.body?.trim()) &&
       Boolean(extra) &&
-      extra !== appliedExtraRef.current.trim();
-    const nextBodySeed = bodySeed + 1;
-    setBodySeed(nextBodySeed);
-    void applyBodyForTitle(selectedTitle, nextBodySeed, preserve);
+      extra !== appliedExtra.trim();
+    assistant.current?.suggest("body", preserve ? "把补充写进正文" : "按当前标题生成正文", async () => {
+      if (!(await requireAuth())) throw new Error("请先登录。");
+      setBodySeed(bodySeed + 1);
+      const { result } = await generateNoteBodyForPost(
+        post, state.persona, extra, selectedTitle, bodySeed + 1,
+        note.titles, note.body, state.insights, preserve,
+        earlierNotesInCollection(post, state.posts, state.collections),
+      );
+      if (result.source === "local") setBodyHint(result.error || "本次使用了本地模板。");
+      return { kind: "body", body: result.body, userEdited: preserve };
+    });
   }
 
   function regenerateTitles() {
     if (!post) return;
-    setTitleSeed((prevSeed) => {
-      const nextSeed = prevSeed + 1;
-      setNote((prev) => {
-        if (!prev) return prev;
-        // Do not pin the current title — otherwise #1 never changes and
-        // several template slots ignore seed, so only #2 appears to refresh.
-        const titles = generateTitleCandidates(post, state.persona, nextSeed);
-        const next = { ...prev, titles };
-        noteRef.current = next;
-        return next;
-      });
-      setTitleIndex(0);
-      titleIndexRef.current = 0;
-      return nextSeed;
+    assistant.current?.suggest("titles", "重新生成标题", async () => {
+      setTitleSeed(titleSeed + 1);
+      const titles = generateTitleCandidates(post, state.persona, titleSeed + 1);
+      return { kind: "titles", titles, titleIndex: 0 };
     });
-    schedulePersistDraft();
   }
 
-  async function generateCover(nextSeed?: number) {
-    if (!post) return;
-    if (!(await requireAuth())) return;
-    setGenError(null);
-
-    const userPrompt = coverPromptRef.current.trim();
-    persistDraft();
-    if (!userPrompt && !note?.body && !selectedTitle) {
-      setGenError("请先生成正文，或填写提示词");
-      return;
-    }
-
-    const textReq = extractCoverTextRequest(
-      userPrompt,
-      selectedTitle || post.titleHint,
-    );
-
-    const collectionName =
-      (state.collections ?? []).find((item) => item.id === post.collectionId)?.name || "";
-    const seriesKind = coverSeriesKind(
-      post,
-      selectedTitle || post.titleHint,
-      collectionName,
-      userPrompt,
-    );
-    if (seriesKind === "diary") {
-      setBusy(true);
-      try {
-        const facts = collectDiaryCoverFacts({
-          post,
-          posts: state.posts,
-          persona: state.persona,
-          title: selectedTitle || post.titleHint,
-          body: note?.body || "",
-          extra: draftExtra,
-          coverPrompt: userPrompt,
-        });
-        const made = await composeDiarySeriesCover(facts);
-        await showGeneratedCover(post.id, made.url, made.blob);
-      } catch (err) {
-        setGenError(coverFailureText(err, "封面排版失败"));
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
-    let seriesBlob: Blob | null = null;
-    if (seriesKind === "restart") {
-      setBusy(true);
-      try {
-        const plate = await fetch(RESTART_SERIES_PLATE);
-        if (plate.ok) seriesBlob = await plate.blob();
-      } catch (err) {
-        console.error("restart plate", err);
-      }
-      if (!seriesBlob) setBusy(false);
-    } else if (seriesKind === "free") {
-      const referencePost = firstSeriesCoverPost(post, state.posts);
-      if (referencePost) {
-        setBusy(true);
-        try {
-          const refUrl = await loadCoverImageUrl(referencePost.id);
-          if (refUrl) {
-            try {
-              seriesBlob = await readCoverBlob(refUrl);
-            } finally {
-              if (refUrl.startsWith("blob:")) URL.revokeObjectURL(refUrl);
-            }
-          }
-        } catch (err) {
-          console.error("series cover", err);
-        }
-        if (!seriesBlob) setBusy(false);
-      }
-    }
-
-    if (!seriesBlob && shouldUseLocalTypographicCover(userPrompt)) {
-      setBusy(true);
-      try {
-        const url = await composeTypographicCover(parseCoverBrief(userPrompt));
-        await showGeneratedCover(post.id, url);
-      } catch (err) {
-        setGenError(coverFailureText(err, "封面排版失败"));
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
-    const creds = toCoverCredentials(loadCoverKeys());
-    if (!hasUsableCoverKeys(creds) && !localEnvReady) {
-      setBusy(false);
-      setPendingCoverSeed(nextSeed ?? null);
-      setKeysModalOpen(true);
-      return;
-    }
-
-    const useSeed = nextSeed ?? (seed || Date.now() % 100000);
-    setSeed(useSeed);
-    setBusy(true);
-
-    try {
-      const coverOptions = {
-        seed: useSeed,
-        title: selectedTitle || post.titleHint,
-        noteBody: note?.body,
-        userPrompt: userPrompt || undefined,
-        persona: state.persona,
-        credentials: creds,
-      };
-      let url = seriesBlob
-        ? await generateCoverFromSeries(post, seriesBlob, coverOptions)
-        : await generateCoverImage(post, coverOptions);
-      if (textReq.lines.length > 0) {
-        const withText = await overlayCoverText(url, textReq.lines);
-        if (withText !== url && url.startsWith("blob:")) URL.revokeObjectURL(url);
-        url = withText;
-      }
-      await showGeneratedCover(post.id, url);
-    } catch (err) {
-      setGenError(coverFailureText(err, "生图失败"));
-    } finally {
-      setBusy(false);
-    }
+  function generateCover() {
+    assistant.current?.suggest("cover", coverPrompt.trim() || "按当前笔记生成封面");
   }
 
   if (!post || !note) {
     return (
       <div className="space-y-4">
         {onClose ? (
-          <div className="studio-shell sticky top-2 z-20 -mt-2 flex items-center gap-3 rounded-2xl p-2">
+          <div className="app-toolbar sticky top-2 z-20 flex items-center gap-3 rounded-2xl px-3 py-2">
             <Button
               type="button"
               size="sm"
               variant="outline"
+              className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
               disabled={saving || busy}
               onClick={() => void persistAndClose()}
             >
@@ -1042,22 +682,15 @@ export function GeneratePanel({
     <div className="space-y-4">
       <CoverKeysModal
         open={keysModalOpen}
-        onClose={() => {
-          setKeysModalOpen(false);
-          setPendingCoverSeed(null);
-        }}
-        onConfigured={() => {
-          const seedToUse = pendingCoverSeed;
-          setPendingCoverSeed(null);
-          void generateCover(seedToUse ?? undefined);
-        }}
+        onClose={() => setKeysModalOpen(false)}
       />
       {onClose ? (
-        <div className="studio-shell sticky top-2 z-20 -mt-2 flex items-center justify-between gap-3 rounded-2xl p-2">
+        <div className="app-toolbar sticky top-2 z-20 flex items-center justify-between gap-3 rounded-2xl px-3 py-2">
           <Button
             type="button"
             size="sm"
             variant="outline"
+            className="h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
             disabled={saving || busy}
             onClick={() => void persistAndClose()}
           >
@@ -1069,15 +702,15 @@ export function GeneratePanel({
             </p>
           ) : (
             <>
-              <p className="truncate text-sm text-[var(--ink-soft)]">
-                {user ? "保存后同步到云端（含封面）" : "关闭时自动保存草稿"}
+              <p className="hidden truncate text-sm text-[var(--ink-soft)] sm:block">
+                {user ? "草稿自动保存并同步" : "草稿自动保存在本机"}
               </p>
               <Button
                 type="button"
                 size="sm"
-                className="bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
+                className="h-9 rounded-full bg-[var(--coral)] px-4 text-white hover:bg-[var(--coral-deep)]"
                 disabled={saving || busy}
-                onClick={() => void persistAndClose({ requireCloud: true })}
+                onClick={() => void persistAndClose()}
               >
                 {saving ? "保存中…" : "保存并返回"}
               </Button>
@@ -1107,7 +740,7 @@ export function GeneratePanel({
             <CopyBtn text={formatFullNote(note, titleIndex)} label="复制整篇" />
           </div>
           {resultUrl ? (
-            <div className="mt-4 overflow-hidden rounded-xl bg-white/70">
+            <div className="mt-4 overflow-hidden rounded-2xl border border-[var(--line)] bg-[#fffdfb]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={resultUrl}
@@ -1116,15 +749,15 @@ export function GeneratePanel({
               />
             </div>
           ) : null}
-          <pre className="mt-4 whitespace-pre-wrap rounded-xl bg-white/70 p-4 text-sm leading-7 text-[var(--ink)]">
+          <pre className="mt-4 whitespace-pre-wrap rounded-2xl border border-[var(--line)] bg-[#fffdfb] p-4 text-sm leading-7 text-[var(--ink)]">
             {note.body || "这篇还没有保存正文。"}
           </pre>
           {note.tags.length ? (
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               {note.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="rounded-md bg-[var(--coral)]/10 px-2 py-1 text-xs text-[var(--coral-deep)]"
+                  className="rounded-full border border-[var(--coral)]/20 bg-[var(--blush)]/55 px-2.5 py-0.5 text-xs text-[var(--coral-deep)]"
                 >
                   {tag}
                 </span>
@@ -1143,12 +776,23 @@ export function GeneratePanel({
         </>
       ) : (
         <>
+      <div className="grid gap-4 pb-6 lg:grid-cols-[minmax(0,1fr)_minmax(340px,38%)] lg:items-start">
+      <div className="min-w-0 space-y-4">
       <div className="studio-shell rounded-2xl p-5">
         <div className="mb-3">
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="font-display text-base text-[var(--ink)]">标题备选</h4>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-display text-base text-[var(--ink)]">
+              <span className="ink-underline">标题备选</span>
+            </h4>
             <div className="flex shrink-0 items-center gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={regenerateTitles}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
+                disabled={busy || bodyBusy}
+                onClick={regenerateTitles}
+              >
                 <RefreshCw className="size-3.5" />
                 重新生成标题
               </Button>
@@ -1156,17 +800,15 @@ export function GeneratePanel({
             </div>
           </div>
           <p className="mt-0.5 text-xs text-[var(--ink-soft)]">
-            点左侧圆点选用标题（会按该标题重写正文）；点文字只改字，不会换选中。最多 20 个字。
+            点圆点选用标题，不会改动正文。每个标题最多 20 个字。
           </p>
         </div>
-        <ul className="space-y-2">
+        <ul className="divide-y divide-[var(--line)]">
           {note.titles.map((t, i) => (
             <li key={i}>
               <div
-                className={`flex items-center gap-1 rounded-xl border py-1 pr-2 ${
-                  titleIndex === i
-                    ? "border-[var(--coral)] bg-[var(--coral)]/8"
-                    : "border-transparent bg-white/60"
+                className={`flex items-center gap-1 rounded-xl py-1 pr-2 ${
+                  titleIndex === i ? "bg-[var(--blush)]/45" : ""
                 }`}
               >
                 <button
@@ -1202,7 +844,7 @@ export function GeneratePanel({
                 <span
                   className={`w-11 shrink-0 text-right text-xs tabular-nums ${
                     titleChars(t).length > TITLE_MAX_CHARS
-                      ? "text-[var(--coral)]"
+                      ? "text-[var(--danger)]"
                       : "text-[var(--ink-soft)]"
                   }`}
                 >
@@ -1214,10 +856,10 @@ export function GeneratePanel({
         </ul>
       </div>
 
-      <div ref={bodyRef} className="studio-shell rounded-2xl p-5">
-        <div className="studio-shell rounded-2xl p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+      <div className="studio-shell rounded-2xl p-5">
+        <div className="flex items-start gap-3.5">
+          <PersonaStamp presetId={state.persona.presetId} size="md" tape className="mt-0.5" />
+          <div className="min-w-0 flex-1">
             <p className="text-xs text-[var(--coral)]">
               第{post.week}周 · {phaseLabel(post.phase, state.persona)} ·{" "}
               {pillarLabel(post.pillar)}
@@ -1237,10 +879,11 @@ export function GeneratePanel({
           </ul>
         ) : null}
 
-        <div className="mt-4 space-y-2">
-          <Label htmlFor="extra">补充当下情况（可选）</Label>
+        <details className="mt-4 space-y-2">
+          <summary className="cursor-pointer text-sm text-[var(--ink-soft)]">补充当下情况{draftExtra.trim() ? "（已填写）" : "（可选）"}</summary>
           <Textarea
             id="extra"
+            aria-label="补充当下情况"
             value={draftExtra}
             onChange={(e) => {
               draftExtraRef.current = e.target.value;
@@ -1249,38 +892,36 @@ export function GeneratePanel({
             }}
             onBlur={() => persistDraft()}
             onFocus={(e) => keepEditableInView(e.currentTarget)}
-            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain bg-white/80 touch-manipulation"
+            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain rounded-2xl border-[var(--line)] bg-[#fffdfb] touch-manipulation"
             placeholder="越具体越好：离职第几天、投递/已读不回、猎头、正在做的项目名和进展。写完后点下方按钮，会写进正文。"
           />
           <p className="text-xs text-[var(--ink-soft)]">
-            {bodyTouchedRef.current || post.draft?.userEdited
+            {post.draft?.userEdited
               ? "你已经改过正文，可以直接标为已发布。若要再补一句新情况，写在上面再点按钮，原文会保留。"
               : "填写不会自动生效，需点击「生成正文」才会进入文案。事实写得越全，正文越像你自己写的。"}
           </p>
-        </div>
-
         <Button
           type="button"
-          className="mt-4 h-11 gap-2 bg-[var(--coral)] px-6 text-white hover:bg-[var(--coral-deep)]"
-          disabled={bodyBusy}
+          className="mt-3 h-10 gap-2 rounded-full bg-[var(--coral)] px-5 text-white hover:bg-[var(--coral-deep)]"
+          disabled={bodyBusy || busy}
           onClick={runGenerateCopy}
         >
           <Sparkles className="size-4" />
           {bodyBusy
             ? "生成中…"
-            : (bodyTouchedRef.current || post.draft?.userEdited) &&
+            : post.draft?.userEdited &&
                 draftExtra.trim() &&
-                draftExtra.trim() !== appliedExtraRef.current.trim()
+                draftExtra.trim() !== appliedExtra.trim()
               ? "把补充写进正文"
               : justGenerated
                 ? "重新生成正文"
                 : "生成正文"}
         </Button>
-      </div>
+        </details>
 
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 mt-6 flex items-center justify-between">
           <h4 className="font-display text-base text-[var(--ink)]">
-            正文
+            <span className="ink-underline">正文</span>
           </h4>
           <CopyBtn text={note.body} />
         </div>
@@ -1292,31 +933,40 @@ export function GeneratePanel({
           </p>
         ) : (
           <p className="mb-2 text-xs text-[var(--ink-soft)]">
-            可直接改字，输入后会自动保存。
+            可直接改字，也可以选中文字让 AI 改写。
           </p>
         )}
         {bodyBusy && !note.body ? (
-          <div className="rounded-xl bg-white/70 p-4 text-sm leading-7 text-[var(--ink-soft)]">
+          <div className="rounded-2xl border border-[var(--line)] bg-[#fffdfb] p-4 text-sm leading-7 text-[var(--ink-soft)]">
             模型正在写正文，稍等几秒…
           </div>
         ) : (
           <Textarea
             id="note-body"
+            aria-label="笔记正文"
             value={note.body}
+            onSelect={(e) => trackSelection(e.currentTarget)}
+            onMouseUp={(e) => trackSelection(e.currentTarget)}
+            onKeyUp={(e) => trackSelection(e.currentTarget)}
             onChange={(e) => updateBody(e.target.value)}
-            onBlur={() => persistDraft()}
+            onBlur={(e) => {
+              if (e.currentTarget.selectionStart !== e.currentTarget.selectionEnd) {
+                trackSelection(e.currentTarget);
+              }
+              persistDraft();
+            }}
             onFocus={(e) => keepEditableInView(e.currentTarget)}
             disabled={bodyBusy}
             enterKeyHint="enter"
-            className="field-sizing-fixed min-h-72 max-h-[min(28rem,64svh)] scroll-mt-24 overflow-y-auto overscroll-contain bg-white/80 p-4 text-base leading-7 touch-manipulation md:min-h-96 md:max-h-[36rem]"
+            className="notebook-ruled field-sizing-fixed min-h-72 max-h-[min(28rem,64svh)] scroll-mt-24 overflow-y-auto overscroll-contain rounded-2xl border-[var(--line-strong)] p-4 text-base leading-7 touch-manipulation md:min-h-96 md:max-h-[36rem]"
             placeholder="正文会出现在这里，也可以自己改。"
           />
         )}
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {note.tags.map((tag) => (
             <span
               key={tag}
-              className="rounded-md bg-[var(--coral)]/10 px-2 py-1 text-xs text-[var(--coral-deep)]"
+              className="rounded-full border border-[var(--coral)]/20 bg-[var(--blush)]/55 px-2.5 py-0.5 text-xs text-[var(--coral-deep)]"
             >
               {tag}
             </span>
@@ -1325,13 +975,14 @@ export function GeneratePanel({
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
           <p className="mr-auto text-xs text-[var(--ink-soft)]">
-            {bodyTouchedRef.current || post.draft?.userEdited
+            {post.draft?.userEdited
               ? "改过的正文会按现在这篇发布。"
               : "确认后按当前标题和正文发布。"}
           </p>
           <Button
             type="button"
-            className="h-11 bg-[var(--coral)] px-6 text-white hover:bg-[var(--coral-deep)]"
+            className="h-10 rounded-full bg-[var(--coral)] px-5 text-white hover:bg-[var(--coral-deep)]"
+            disabled={busy || bodyBusy}
             onClick={() => setConfirmPublish(true)}
           >
             标为已发布（记下今天）
@@ -1346,20 +997,19 @@ export function GeneratePanel({
           onOpenPost?.(id);
         }}
       />
-
       <div className="studio-shell rounded-2xl p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h4 className="font-display text-base text-[var(--ink)]">封面生图</h4>
+          <h4 className="font-display text-base text-[var(--ink)]">
+            <span className="ink-underline">封面生图</span>
+          </h4>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={busy}
-              onClick={() => {
-                const next = (seed || Date.now() % 100000) + 1;
-                void generateCover(next);
-              }}
+              className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
+              disabled={busy || bodyBusy}
+              onClick={generateCover}
             >
               <RefreshCw className="size-3.5" />
               换一张
@@ -1386,7 +1036,7 @@ export function GeneratePanel({
           </button>
         </p>
 
-        <div className="space-y-2 rounded-xl border border-[var(--coral)]/25 bg-[var(--coral)]/5 p-4">
+        <div className="space-y-2">
           <Label htmlFor="cover-prompt" className="text-sm font-medium text-[var(--ink)]">
             图片提示词（可选）
           </Label>
@@ -1400,7 +1050,7 @@ export function GeneratePanel({
             }}
             onBlur={() => persistDraft()}
             onFocus={(e) => keepEditableInView(e.currentTarget)}
-            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain bg-white touch-manipulation"
+            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain rounded-2xl border-[var(--line)] bg-[#fffdfb] touch-manipulation"
             placeholder={coverPromptPlaceholderForPersona(state.persona)}
           />
           <p className="text-xs text-[var(--ink-soft)]">
@@ -1418,22 +1068,22 @@ export function GeneratePanel({
 
         <Button
           type="button"
-          className="mt-4 h-11 w-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:w-auto sm:px-8"
-          disabled={busy}
-          onClick={() => void generateCover()}
+          className="mt-4 h-10 w-full rounded-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:w-auto sm:px-6"
+          disabled={busy || bodyBusy}
+          onClick={generateCover}
         >
           {busy ? "生成中…" : "生成封面"}
         </Button>
         {genError ? (
-          <p className="mt-2 text-sm text-[var(--coral)]" role="alert">
+          <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
             {genError}
           </p>
         ) : null}
 
-        <div className="mt-4 overflow-hidden rounded-xl bg-white/70">
+        <div className="mt-4 overflow-hidden rounded-2xl border border-[var(--line)] bg-[#fffdfb]">
           {busy ? (
             <div className="px-4 py-16 text-center text-sm text-[var(--ink-soft)]">
-              正在生成，请稍候…
+              正在保存封面…
             </div>
           ) : resultUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -1444,12 +1094,31 @@ export function GeneratePanel({
               className="mx-auto max-h-[480px] w-full object-contain"
             />
           ) : (
-            <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-[var(--ink-soft)]">
-              <ImageIcon className="size-8 opacity-50" />
+            <div className="flex flex-col items-center gap-2 px-4 py-9 text-center text-sm text-[var(--ink-soft)]">
+              <CoverCanvasSpotArt className="h-24 w-36" />
               <p>点「生成封面」即可出图</p>
             </div>
           )}
         </div>
+      </div>
+
+      </div>
+      <EditorAssistant
+        ref={assistant}
+        post={post}
+        state={state}
+        draft={{
+          body: note.body, titles: note.titles, titleIndex, tags: note.tags, extra: draftExtra,
+          coverPrompt, hasCover: !!(resultUrl || post.draft?.hasCover),
+          coverUpdatedAt: post.draft?.coverUpdatedAt, userEdited: post.draft?.userEdited,
+        }}
+        coverUrl={resultUrl}
+        coverReady={coverReady}
+        canGenerate={hasCoverKey || localEnvReady}
+        configure={() => setKeysModalOpen(true)}
+        disabled={busy || saving || bodyBusy}
+        onApply={applySuggestion}
+      />
       </div>
 
       <ConfirmDialog
@@ -1480,7 +1149,6 @@ export function GeneratePanel({
             .catch((err) => {
               console.error("persona reflect", err);
             });
-          if (coverBlobRef.current) void rememberCover(post.id, resultUrl ?? "");
           setConfirmPublish(false);
         }}
         onCancel={() => setConfirmPublish(false)}

@@ -247,8 +247,9 @@ export async function loadCoverImageUrl(postId: string): Promise<string | null> 
   return null;
 }
 
-export async function deleteCoverImage(postId: string): Promise<void> {
+export async function deleteCoverImage(postId: string, strict = false): Promise<void> {
   if (!postId) return;
+  if (strict && isCoverCloudConfigured()) await deleteCloudCover(postId);
   try {
     const db = await openDb();
     try {
@@ -259,8 +260,10 @@ export async function deleteCoverImage(postId: string): Promise<void> {
       db.close();
     }
   } catch (err) {
+    if (strict) throw err;
     console.error("delete local cover failed", err);
   }
+  if (strict) return;
   try {
     await deleteCloudCover(postId);
   } catch (err) {

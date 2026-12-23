@@ -17,6 +17,7 @@ import {
   type PresetId,
 } from "@/lib/persona";
 import { Button } from "@/components/ui/button";
+import { PERSONA_ART, PersonaStamp } from "@/components/sketchbook-art";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -254,7 +255,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
           type="button"
           onClick={onStartBlank}
           disabled={customFull}
-          className="studio-shell w-full rounded-2xl px-4 py-4 text-left transition hover:border-[var(--coral)] hover:bg-[var(--coral)]/5 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-[var(--ink-soft)]/12 disabled:hover:bg-transparent"
+          className="choice-tile w-full rounded-2xl px-4 py-4 text-left disabled:cursor-not-allowed disabled:opacity-50"
         >
           <p className="font-medium text-[var(--ink)]">+ 自定义人设</p>
           <p className="mt-1 text-xs leading-5 text-[var(--ink-soft)]">
@@ -285,19 +286,28 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
                 return (
                   <li key={s.id}>
                     <div
-                      className={`studio-shell flex h-full flex-col rounded-2xl px-4 py-4 ${
+                      className={`choice-tile flex h-full flex-col rounded-2xl px-4 py-4 ${
                         active ? "border-[var(--coral)]" : ""
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => onPickSaved(s.id)}
-                        className="flex-1 text-left"
+                        className="flex flex-1 items-center gap-3 text-left"
                       >
-                        <p className="font-medium text-[var(--ink)]">{s.label}</p>
-                        <p className="mt-1 text-xs text-[var(--ink-soft)]">
-                          {active ? "当前使用" : "点击切换"}
-                        </p>
+                        <PersonaStamp
+                          presetId={s.persona.presetId}
+                          size="md"
+                          tape={active}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium text-[var(--ink)]">
+                            {s.label}
+                          </span>
+                          <span className="mt-1 block text-xs text-[var(--ink-soft)]">
+                            {active ? "当前使用" : "点击切换"}
+                          </span>
+                        </span>
                       </button>
                       <div className="mt-3 flex flex-wrap items-center gap-3">
                         <button
@@ -334,18 +344,25 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             <p className="mb-2 text-xs font-medium text-[var(--ink-soft)]">
               起号方向
             </p>
-            <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {availableLaunchPresets.map((p) => (
                 <li key={p.id}>
                   <button
                     type="button"
                     onClick={() => onPickSystem(p.id)}
-                    className="studio-shell h-full w-full rounded-2xl px-4 py-4 text-left transition hover:border-[var(--coral)] hover:bg-[var(--coral)]/5"
+                    className="choice-tile flex h-full w-full flex-col overflow-hidden rounded-2xl text-center"
                   >
-                    <p className="font-medium text-[var(--ink)]">{p.label}</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--ink-soft)]">
-                      {p.blurb}
-                    </p>
+                    {PERSONA_ART[p.id] ? (
+                      <img src={PERSONA_ART[p.id]} alt="" className="persona-art" />
+                    ) : null}
+                    <span className="px-3 pb-3.5 pt-2.5">
+                      <span className="block text-sm font-medium text-[var(--ink)]">
+                        {p.label}
+                      </span>
+                      <span className="mt-1 block text-xs leading-5 text-[var(--ink-soft)]">
+                        {p.blurb}
+                      </span>
+                    </span>
                   </button>
                 </li>
               ))}
@@ -376,24 +393,27 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
         onCancel={() => setPending(null)}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <button
-            type="button"
-            className="text-sm text-[var(--ink-soft)] hover:text-[var(--ink)]"
-            onClick={() => {
-              setSavedHint(null);
-              setStep("pick");
-            }}
-          >
-            ← 返回选人设
-          </button>
-          <h3 className="font-display mt-1 text-lg text-[var(--ink)]">
-            配置「{currentLabel}」
-          </h3>
-          <p className="mt-1 text-sm text-[var(--ink-soft)]">
-            改完点保存即可；若要按新人设重排待写选题，用「保存并重算」。
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3.5">
+          <PersonaStamp presetId={draft.presetId} size="lg" tape />
+          <div>
+            <button
+              type="button"
+              className="text-sm text-[var(--ink-soft)] hover:text-[var(--ink)]"
+              onClick={() => {
+                setSavedHint(null);
+                setStep("pick");
+              }}
+            >
+              ← 返回选人设
+            </button>
+            <h3 className="font-display mt-1 text-lg text-[var(--ink)]">
+              <span className="ink-underline">配置「{currentLabel}」</span>
+            </h3>
+            <p className="mt-1 text-sm text-[var(--ink-soft)]">
+              改完点保存即可；若要按新人设重排待写选题，用「保存并重算」。
+            </p>
+          </div>
         </div>
       </div>
 
@@ -406,6 +426,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
               value={fields.name}
               onChange={(e) => patchField("name", e.target.value)}
               placeholder="如：家居博主"
+              className="paper-field"
             />
           </div>
           <div className="space-y-2">
@@ -417,6 +438,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
               max={80}
               value={fields.age}
               onChange={(e) => patchField("age", Number(e.target.value) || 0)}
+              className="paper-field"
             />
           </div>
           <div className="space-y-2">
@@ -426,6 +448,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
               value={fields.gender}
               onChange={(e) => patchField("gender", e.target.value)}
               placeholder="如：女"
+              className="paper-field"
             />
           </div>
           <div className="space-y-2">
@@ -435,6 +458,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
               value={fields.background}
               onChange={(e) => patchField("background", e.target.value)}
               placeholder="如：租房改造 / 小户型"
+              className="paper-field"
             />
           </div>
         </div>
@@ -445,6 +469,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             id="persona-stage"
             value={fields.stage}
             onChange={(e) => patchField("stage", e.target.value)}
+            className="paper-field"
           />
         </div>
         <div className="mt-4 space-y-2">
@@ -453,6 +478,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             id="persona-audience"
             value={fields.audience}
             onChange={(e) => patchField("audience", e.target.value)}
+            className="paper-field"
           />
         </div>
         <div className="mt-4 space-y-2">
@@ -464,7 +490,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             id="persona-voice"
             value={fields.voice}
             onChange={(e) => patchField("voice", e.target.value)}
-            className="min-h-24 bg-white/80"
+            className="min-h-24 rounded-2xl border-[var(--line)] bg-[#fffdfb]"
           />
         </div>
         <div className="mt-4 space-y-2">
@@ -473,7 +499,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             id="persona-trust"
             value={fields.trustAnchorsText}
             onChange={(e) => patchField("trustAnchorsText", e.target.value)}
-            className="min-h-28 bg-white/80"
+            className="min-h-28 rounded-2xl border-[var(--line)] bg-[#fffdfb]"
           />
         </div>
         <div className="mt-4 space-y-2">
@@ -482,18 +508,23 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             id="persona-tags"
             value={fields.noteTagsText}
             onChange={(e) => patchField("noteTagsText", e.target.value)}
-            className="min-h-16 bg-white/80"
+            className="min-h-16 rounded-2xl border-[var(--line)] bg-[#fffdfb]"
             placeholder="#家居 #收纳 #真实分享"
           />
         </div>
 
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button type="button" variant="outline" onClick={onSave}>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-10 rounded-full border-[var(--ink)]/20 bg-white/70 px-5"
+            onClick={onSave}
+          >
             保存
           </Button>
           <Button
             type="button"
-            className="bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]"
+            className="h-10 rounded-full bg-[var(--coral)] px-5 text-white hover:bg-[var(--coral-deep)]"
             onClick={() => setPending({ kind: "rebuild" })}
           >
             保存并重算

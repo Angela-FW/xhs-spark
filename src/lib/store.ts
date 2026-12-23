@@ -107,7 +107,7 @@ export type ChatMessage = {
   pendingId?: string;
 };
 
-/** A named series of notes, matching Xiaohongshu 合集: one note, one collection. */
+/** A named series of notes: one note, one collection. */
 export type NoteCollection = {
   id: string;
   name: string;
@@ -2054,11 +2054,11 @@ export function savePostDraft(
       ? draft.userEdited
       : post.draft?.userEdited;
   const prev = post.draft;
-  // Title cleanup on open must not look like a new save, or a stale phone
-  // copy would become "newer" than the other device's text.
   const textChanged =
     !prev ||
     prev.body !== draft.body ||
+    !sameStringList(prev.titles, draft.titles) ||
+    prev.titleIndex !== draft.titleIndex ||
     (prev.extra ?? "") !== (extra ?? "") ||
     (prev.coverPrompt ?? "") !== (coverPrompt ?? "") ||
     !sameStringList(prev.tags, draft.tags) ||
@@ -2081,7 +2081,9 @@ export function savePostDraft(
           ? draft.coverUpdatedAt
           : post.draft?.coverUpdatedAt,
       userEdited,
-      editedAt: textChanged ? new Date().toISOString() : prev?.editedAt,
+      editedAt: textChanged
+        ? new Date(Math.max(Date.now(), (Date.parse(prev?.editedAt ?? "") || 0) + 1)).toISOString()
+        : prev?.editedAt,
     },
   });
 }
