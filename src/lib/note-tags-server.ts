@@ -2,6 +2,7 @@ import { runCfText } from "@/lib/cf-text";
 import {
   assembleNoteTags,
   buildLocalNoteTags,
+  groundModelBuckets,
   MAX_NOTE_TAGS,
   parseModelTagBuckets,
   sanitizePersonaTags,
@@ -73,20 +74,16 @@ export async function generateNoteTagsWithLlm(input: {
     signal: input.signal,
   });
 
-  const parsed = parseModelTagBuckets(text);
   const corpus = `${input.title}\n${input.body}\n${input.angle ?? ""}`;
+  const parsed = groundModelBuckets(parseModelTagBuckets(text), { persona: input.persona, corpus });
 
-  // Merge model buckets with deterministic series & pinned fallback so structure never collapses.
   const seriesFallback = input.collectionName ? [input.collectionName] : [];
   const assembled = assembleNoteTags({
     buckets: {
-      content: parsed.content,
-      audience: parsed.audience,
-      domain: parsed.domain,
-      format: parsed.format,
+      ...parsed,
       series: parsed.series?.length ? parsed.series : seriesFallback,
     },
-    pinned: input.instruction ? [] : pinned,
+    pinned,
     corpus,
     avoid: input.avoidTags,
     max: MAX_NOTE_TAGS,

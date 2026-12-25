@@ -5,6 +5,7 @@ import {
   assembleNoteTags,
   buildLocalNoteTags,
   cleanSavedNoteTags,
+  groundModelBuckets,
   MAX_NOTE_TAGS,
   normalizeTagWord,
   parseModelTagBuckets,
@@ -104,6 +105,29 @@ test("builds distinct tags across different personas and titles", () => {
   assert.ok(!homeTags.includes("#生活进展"));
   assert.ok(!jobTags.includes("#面试现场"));
   assert.notDeepEqual(homeTags, jobTags);
+});
+
+test("model domain, audience and format words must trace back to the persona or this note", () => {
+  const corpus = "求职第32天｜终于有面试了\n投递了15份简历，收到AI Agent创业公司的面试邀请，作品集又改了一版。";
+  const grounded = groundModelBuckets(
+    {
+      content: ["AIAgent面试", "简历修改"],
+      domain: ["职场日常", "求职"],
+      audience: ["职场退路", "30岁求职"],
+      format: ["面试复盘", "副业攻略"],
+      series: ["求职日记"],
+    },
+    { persona: resignPersona, corpus },
+  );
+  assert.ok(!grounded.domain.includes("职场日常"));
+  assert.ok(grounded.domain.includes("求职"));
+  assert.ok(!grounded.audience.includes("职场退路"));
+  assert.ok(grounded.audience.includes("30岁求职"));
+  assert.deepEqual(grounded.format, ["面试复盘"]);
+
+  const tags = assembleNoteTags({ buckets: grounded, pinned: resignPersona.noteTags, corpus });
+  assert.ok(!tags.includes("#职场日常") && !tags.includes("#职场退路"));
+  assert.ok(tags.includes("#求职"));
 });
 
 test("cleans legacy bloated draft tags and parses JSON model buckets", () => {

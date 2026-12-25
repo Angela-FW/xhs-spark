@@ -300,6 +300,10 @@ export function assembleNoteTags(input: {
     const stem = role === "series" ? `series:${low}` : intentStem(word);
     if (seenStem.has(stem)) return;
 
+    // #30岁求职 and #35岁求职 compete for the same searcher; keep one age bracket.
+    const ageless = word.replace(/^\d+岁/, "");
+    if (ageless !== word && kept.some((k) => k.word.replace(/^\d+岁/, "") === ageless)) return;
+
     // Substring containment check against already-kept entries (runs before role-count cap
     // so a more specific compound like #简历投递 can upgrade bare #简历 in-place).
     for (let i = 0; i < kept.length; i++) {
@@ -396,6 +400,44 @@ function inferSeriesTag(title: string, collectionName?: string): string[] {
     if (!isBlockedWord(candidate)) return [candidate];
   }
   return [];
+}
+
+function personaProfileText(persona: CreatorPersona): string {
+  return [
+    persona.name,
+    persona.age ? `${persona.age}岁` : "",
+    persona.background,
+    persona.stage,
+    persona.audience,
+    persona.voice,
+    ...persona.noteTags,
+    ...persona.trustAnchors,
+  ].join("\n");
+}
+
+/**
+ * The model's domain / audience / format words must trace back to the persona or this note,
+ * otherwise they are drifting filler (e.g. #职场日常 on a job-seeking note). Deterministic
+ * persona domain and audience words are appended as a safe floor.
+ */
+export function groundModelBuckets(
+  parsed: TagBuckets,
+  input: { persona: CreatorPersona; corpus: string },
+): TagBuckets {
+  const profile = personaProfileText(input.persona);
+  const grounded = (list: string[] | undefined, text: string) =>
+    (list ?? []).filter((raw) => {
+      const word = normalizeTagWord(raw);
+      return !!word && isContentTagGrounded(word, text);
+    });
+  const inferred = inferDomainAndAudience(input.persona);
+  return {
+    content: parsed.content,
+    domain: [...grounded(parsed.domain, profile), ...inferred.domain],
+    audience: [...grounded(parsed.audience, `${profile}\n${input.corpus}`), ...inferred.audience],
+    format: grounded(parsed.format, input.corpus),
+    series: parsed.series,
+  };
 }
 
 function inferDomainAndAudience(persona: CreatorPersona): {
