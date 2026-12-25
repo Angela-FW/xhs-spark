@@ -501,19 +501,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setState((s) => rewriteCollidingPlannedPosts(updatePersonaFields(s, persona)));
   }, []);
 
-  const applyPersonaAndRebuild = useCallback((persona: CreatorPersona) => {
-    setState((s) => rebuildCalendarFromPersona(s, persona));
+  // A freshly built calendar (new persona, rebuild) gets model titles once it lands.
+  const titleAfterBuild = useRef<{
+    workspaceId: string | null;
+    workspaceIds: Set<string>;
+    titles: Map<string, string>;
+    at: number;
+  } | null>(null);
+  const markCalendarBuild = useCallback(() => {
+    const s = stateRef.current;
+    titleAfterBuild.current = {
+      workspaceId: s.activeWorkspaceId ?? null,
+      workspaceIds: new Set(s.workspaces.map((w) => w.id)),
+      titles: new Map(s.posts.map((post) => [post.id, post.titleHint])),
+      at: Date.now(),
+    };
   }, []);
 
+  const applyPersonaAndRebuild = useCallback((persona: CreatorPersona) => {
+    markCalendarBuild();
+    setState((s) => rebuildCalendarFromPersona(s, persona));
+  }, [markCalendarBuild]);
+
   const applySystemPreset = useCallback((id: PresetId) => {
+    markCalendarBuild();
     setState((s) => {
       const existing = s.workspaces.find((w) => w.persona.presetId === id);
       if (existing) return activateWorkspace(s, existing.id);
       return startFromPreset(s, id);
     });
-  }, []);
+  }, [markCalendarBuild]);
 
   const startLaunchPreset = useCallback((id: PresetId) => {
+    markCalendarBuild();
     setState((s) => {
       if (s.workspaces.length >= MAX_SAVED_PERSONAS) {
         alert(`人设最多 ${MAX_SAVED_PERSONAS} 个，请先删除一个再新建`);
@@ -521,7 +541,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
       return startFromPreset(s, id);
     });
-  }, []);
+  }, [markCalendarBuild]);
 
   const savePersonaToList = useCallback(
     (persona?: CreatorPersona, label?: string) => {
@@ -546,6 +566,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const savePersonaToListAndRebuild = useCallback(
     (persona: CreatorPersona, label?: string) => {
       let savedId: string | null = null;
+      markCalendarBuild();
       setState((s) => {
         const result = upsertSavedPersona(s, persona, {
           id: s.activeWorkspaceId,
@@ -560,7 +581,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       });
       return savedId;
     },
-    [],
+    [markCalendarBuild],
   );
 
   const removeSavedPersona = useCallback((id: string) => {
@@ -585,52 +606,86 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const generateMoreWeek = useCallback(() => {
-    if (planningRef.current) return;
-    planningRef.current = true;
-    setPlanningWeek(true);
-    const beforeIds = new Set(stateRef.current.posts.map((post) => post.id));
-    const next = appendNextCalendarWeek(stateRef.current);
-    const added = next.posts.filter((post) => !beforeIds.has(post.id));
-    flushLocal(next);
-    setState(next);
-    void flushPlannerCloud(next);
-    if (!added.length) {
-      planningRef.current = false;
-      setPlanningWeek(false);
-      return;
-    }
-    const originals = new Map(added.map((post) => [post.id, post.titleHint]));
-    const week = added[0]?.week ?? 1;
-    const phaseId = phaseForWeek(week, next.persona);
-    const phase = next.persona.phases.find((item) => item.id === phaseId);
-    const earlier = next.posts
-      .filter((post) => !originals.has(post.id))
-      .map((post) => noteBrief(post));
-    void generateWeekTopicsWithAi({
-      persona: next.persona,
-      posts: added,
-      earlier,
-      phaseLabel: phase?.label || phaseLabel(phaseId, next.persona),
-      phaseFocus: phase?.focus || "",
-    })
-      .then((topics) => {
-        setState((current) => {
-          const patched = applyWeekTopicPatches(current, topics, originals);
-          if (patched === current) return current;
+  /** Let the model title freshly planned notes; the local placeholder stays if it fails. */
+  const titleNewPosts = useCallback(async (postIds: string[]) => {
+    const wanted = new Set(postIds);
+    const calendarOrder = (a: CalendarPost, b: CalendarPost) =>
+      a.week - b.week || a.indexInWeek - b.indexInWeek;
+    const queue = stateRef.current.posts.filter((post) => wanted.has(post.id)).sort(calendarOrder);
+    const done = new Set<string>();
+    for (let i = 0; i < queue.length; i += 4) {
+      const current = stateRef.current;
+      const batch = queue
+        .slice(i, i + 4)
+        .map((item) => current.posts.find((post) => post.id === item.id))
+        .filter((post): post is CalendarPost => !!post && post.status === "planned");
+      batch.forEach((post) => done.add(post.id));
+      if (!batch.length) continue;
+      const originals = new Map(batch.map((post) => [post.id, post.titleHint]));
+      const phaseId = phaseForWeek(batch[0].week, current.persona);
+      const phase = current.persona.phases.find((item) => item.id === phaseId);
+      const earlier = current.posts
+        .filter((post) => !wanted.has(post.id) || (done.has(post.id) && !originals.has(post.id)))
+        .sort(calendarOrder)
+        .map((post) => noteBrief(post));
+      try {
+        const topics = await generateWeekTopicsWithAi({
+          persona: current.persona,
+          posts: batch,
+          earlier,
+          phaseLabel: phase?.label || phaseLabel(phaseId, current.persona),
+          phaseFocus: phase?.focus || "",
+        });
+        setState((latest) => {
+          const patched = applyWeekTopicPatches(latest, topics, originals);
+          if (patched === latest) return latest;
           flushLocal(patched);
           void flushPlannerCloud(patched);
           return patched;
         });
-      })
-      .catch((err) => {
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      } catch (err) {
         console.error("week topics", err);
-      })
-      .finally(() => {
-        planningRef.current = false;
-        setPlanningWeek(false);
-      });
+      }
+    }
   }, []);
+
+  const runTitleJob = useCallback((postIds: string[]) => {
+    if (!postIds.length || planningRef.current) return;
+    planningRef.current = true;
+    setPlanningWeek(true);
+    void titleNewPosts(postIds).finally(() => {
+      planningRef.current = false;
+      setPlanningWeek(false);
+    });
+  }, [titleNewPosts]);
+
+  useEffect(() => {
+    const mark = titleAfterBuild.current;
+    if (!mark || !hydrated) return;
+    titleAfterBuild.current = null;
+    if (Date.now() - mark.at > 5000) return;
+    const workspaceId = state.activeWorkspaceId ?? null;
+    const sameWorkspace = workspaceId === mark.workspaceId;
+    if (!sameWorkspace && workspaceId && mark.workspaceIds.has(workspaceId)) return;
+    const fresh = state.posts
+      .filter((post) => post.status === "planned")
+      .filter((post) => !sameWorkspace || mark.titles.get(post.id) !== post.titleHint)
+      .map((post) => post.id);
+    runTitleJob(fresh);
+  }, [state, hydrated, runTitleJob]);
+
+  const generateMoreWeek = useCallback(() => {
+    if (planningRef.current) return;
+    const beforeIds = new Set(stateRef.current.posts.map((post) => post.id));
+    const next = appendNextCalendarWeek(stateRef.current);
+    const added = next.posts.filter((post) => !beforeIds.has(post.id));
+    flushLocal(next);
+    stateRef.current = next;
+    setState(next);
+    void flushPlannerCloud(next);
+    runTitleJob(added.map((post) => post.id));
+  }, [runTitleJob]);
 
   const deletePost = useCallback((postId: string) => {
     void deleteCoverImage(postId).catch((err) => {

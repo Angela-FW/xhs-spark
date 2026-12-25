@@ -1,5 +1,6 @@
 import { personaDomainText, type CreatorPersona, type PillarId } from "./persona";
 import { calendarTitle, phraseWithin } from "./phrase";
+import { viralPlaybook } from "./viral-titles";
 
 type PlannedNote = {
   titleHint: string;
@@ -116,7 +117,12 @@ function takeSubject(
     return { text: brief, continued: used };
   }
   const lines = personaSubjects(persona);
-  const fresh = lines.filter((line) => !earlier.some((post) => mentioned(post, line)));
+  const identity = new Set(
+    [persona.stage, persona.background, persona.audience].map((line) => line.replace(/\s+/g, " ").trim()),
+  );
+  const fresh = lines.filter(
+    (line) => !identity.has(line) && !earlier.some((post) => mentioned(post, line)),
+  );
   if (fresh[0]) return { text: fresh[0], continued: false };
   const base = lines[earlier.length % Math.max(lines.length, 1)] || persona.stage || persona.name || "这一程";
   return { text: base, continued: true };
@@ -496,15 +502,31 @@ function titleSubject(subject: string): string {
   return stripped.length >= 2 ? stripped : subject;
 }
 
+/** Once the persona's own lines are used up, borrow a proven angle for this direction. */
+function playbookTitle(ctx: LaneContext, prefix = ""): string | null {
+  const angles = viralPlaybook(ctx.persona.presetId)?.angles ?? [];
+  const earlier = ctx.earlier?.length ? ctx.earlier : ctx.earlierInLane;
+  const start = earlier.length % Math.max(angles.length, 1);
+  const ordered = [...angles.slice(start), ...angles.slice(0, start)];
+  for (const angle of ordered) {
+    const title = calendarTitle(`${prefix}${angle}`);
+    if (!title || earlier.some((note) => mentioned(note, angle)) || ctx.taken?.(title)) continue;
+    return title;
+  }
+  return null;
+}
+
 function subjectTitle(prefix: string) {
-  return (subject: string, _ctx: LaneContext, continued: boolean) => {
+  return (subject: string, ctx: LaneContext, continued: boolean) => {
+    if (continued) {
+      const borrowed = playbookTitle(ctx, prefix);
+      if (borrowed) return borrowed;
+    }
     const source = titleSubject(subject);
-    const max = (prefix ? 12 : 16) - (continued ? 3 : 0);
-    const core = calendarTitle(source, max);
+    const core = calendarTitle(source, prefix ? 12 : 16);
     const head = prefix.replace(/[｜|]$/, "");
     if (!core) return head || "这一篇";
-    const tail = continued ? `${core}下一段` : core;
-    const title = prefix ? `${prefix}${tail}` : tail;
+    const title = prefix ? `${prefix}${core}` : core;
     return calendarTitle(title) || head || "这一篇";
   };
 }
@@ -858,7 +880,10 @@ export function topicForLane(
       lane.title(subject.text, ctx, true),
       ...others.flatMap((line) => [lane.title(line, ctx, false), lane.title(line, ctx, true)]),
     ];
-    title = options.find((option) => !taken(option)) ?? `${lane.label}第${ctx.earlierInLane.length + 1}篇`;
+    title =
+      options.find((option) => !taken(option)) ??
+      playbookTitle(ctx) ??
+      `${lane.label}第${ctx.earlierInLane.length + 1}篇`;
   }
   return { title, angle: angleFor(lane, subject.text, ctx, subject.continued) };
 }

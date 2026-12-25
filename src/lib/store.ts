@@ -1167,9 +1167,8 @@ export function rewriteCollidingPlannedPosts(state: AppState): AppState {
       continue;
     }
     // Keep a planned title (often model-written) unless it is broken, repeats an earlier theme,
-    // or no longer fits this slot's column or diary day.
+    // or no longer fits this slot's diary day.
     const keep =
-      fresh.lane === post.lane &&
       diaryDayInText(fresh.titleHint) === diaryDayInText(post.titleHint) &&
       !weakTopicTitle(post.titleHint) &&
       !themeCollides(coveredThemesFromPosts(history), post.titleHint);

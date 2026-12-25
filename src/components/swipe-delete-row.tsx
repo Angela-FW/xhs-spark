@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { Trash2 } from "lucide-react";
 
 const ACTION_WIDTH = 88;
 const OPEN_THRESHOLD = 40;
@@ -20,7 +21,7 @@ export function SwipeDeleteRow({
   const dragging = useRef(false);
 
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.pointerType === "mouse") return;
     dragging.current = true;
     axis.current = null;
     startX.current = e.clientX;
@@ -86,7 +87,7 @@ export function SwipeDeleteRow({
         删除
       </button>
       <div
-        className="relative h-full touch-pan-y bg-[var(--paper)]"
+        className="relative flex h-full touch-pan-y items-center gap-1 bg-[var(--paper)] pointer-fine:bg-transparent"
         style={{
           transform: `translateX(${offset}px)`,
           transition: dragging.current ? "none" : "transform 0.2s ease",
@@ -103,7 +104,19 @@ export function SwipeDeleteRow({
           }
         }}
       >
-        {children}
+        <div className="h-full min-w-0 flex-1">{children}</div>
+        <button
+          type="button"
+          aria-label="删除这篇笔记"
+          title="删除"
+          className="hidden size-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-soft)] transition-colors hover:bg-[var(--danger)]/10 hover:text-[var(--danger)] focus-visible:outline-2 focus-visible:outline-[var(--coral)] pointer-fine:flex"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete();
+          }}
+        >
+          <Trash2 className="size-4" />
+        </button>
       </div>
     </div>
   );

@@ -4,9 +4,11 @@ import {
   hasCfTextCreds,
   runCfText,
 } from "@/lib/cf-text";
+import { textSimilarity } from "@/lib/editor-assistant";
 import { clipPrompt, userPersonaPrompt } from "@/lib/persona-brief";
 import { phraseWithin } from "@/lib/phrase";
 import { requireUserForAi } from "@/lib/supabase-server";
+import { GENERAL_TITLE_RULES, viralPlaybook } from "@/lib/viral-titles";
 
 export const runtime = "nodejs";
 
@@ -27,6 +29,7 @@ type EarlierIn = {
 
 type Body = {
   persona?: {
+    presetId?: string;
     name?: string;
     age?: number;
     gender?: string;
@@ -48,6 +51,45 @@ type Body = {
 
 function clipChars(input: string, max: number): string {
   return phraseWithin(input, max) || "";
+}
+
+function compact(text: string): string {
+  return text.replace(/[\s\p{P}｜|]/gu, "");
+}
+
+/** Why a model title can't be used, or "" when it is fine. */
+const seriesPrefix = (title: string) => title.replace(/^求职第\d+天[｜|]/, "");
+
+function titleProblem(title: string, personaLines: string[], others: string[]): string {
+  const core = compact(seriesPrefix(title));
+  if (core.length < 4) return "太短";
+  if (/下一段|这一程|这一篇|往后$/.test(title)) return "空泛";
+  for (const line of personaLines) {
+    const field = compact(line);
+    if (field.length >= 4 && (core === field || field.includes(core) || textSimilarity(core, field) >= 0.7)) {
+      return "照搬了人设原话";
+    }
+  }
+  for (const other of others) {
+    const rest = compact(seriesPrefix(other));
+    if (rest === core || textSimilarity(core, rest) >= 0.6) return "和已有标题太像";
+  }
+  return "";
+}
+
+function playbookBlock(presetId?: string): string {
+  const book = viralPlaybook(presetId);
+  const lines = ["【小红书爆款标题写法】", ...GENERAL_TITLE_RULES.map((rule) => `- ${rule}`)];
+  if (book) {
+    lines.push(
+      `这个方向在小红书上的规律：${book.insight}`,
+      "常用标题公式：",
+      ...book.formulas.map((f) => `- ${f.name}：${f.pattern}`),
+      `高互动选题角度（结合人设事实挑着用，不要照抄）：${book.angles.join("；")}`,
+      `爆款标题范例（只学写法，不要照抄字句，事实必须来自人设）：${book.examples.slice(0, 12).join(" ｜ ")}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 function extractJsonArray(text: string): unknown {
@@ -87,7 +129,7 @@ export async function POST(req: Request) {
   const usedTitles = (input.usedTitles || [])
     .map((t) => String(t).trim())
     .filter(Boolean)
-    .slice(0, 40);
+    .slice(-60);
   const persona = input.persona || {};
   const anchors = (persona.trustAnchors || [])
     .map((item) => String(item).trim())
@@ -98,7 +140,7 @@ export async function POST(req: Request) {
     .filter(Boolean)
     .slice(0, 12);
   const earlier = (input.earlier || [])
-    .slice(0, 12)
+    .slice(-12)
     .map((note) => ({
       title: String(note.title || "").trim().slice(0, 40),
       excerpt: String(note.excerpt || "").trim().slice(0, 180),
@@ -134,9 +176,14 @@ export async function POST(req: Request) {
     "6. 题材和边界以用户提示词为准。提示词里写了写什么、不写什么、多久一篇，就按那个来。",
     "7. 先从【已经生成或发布的笔记】理出这个人的故事线：现在走到哪一步，上一篇停在哪里，还有什么后续没交代。每条选题都是这条故事线合理的下一步，不另起炉灶，也不编人设和前文里没有的大事件（拿到 offer、入职、搬家、分手等）。还没发生的结果只写成打算或正在做的事，不替用户编「反馈很好」「拿到面试」这类结果。",
     "7b. 待生成条目里的「占位标题」只是本地占位，不要沿用它的字，也不要写成「栏目名｜…」「关键词｜…」的开头。只有「求职第N天｜」这类带天数的系列前缀要保留。",
-    "8. titleHint 用小红书爆款标题的写法：具体的数字、时间或处境，口语，有一点反差、悬念或共鸣，让同类读者想点开。不要文艺腔，不要「往后」「真实焦虑」「这一程」这类空泛的词，同一周的标题写法也要错开。",
+    "8. titleHint 用小红书爆款标题的写法：具体的数字、时间或处境，口语，有一点反差、悬念或共鸣，让同类读者想点开。不要文艺腔，不要「往后」「真实焦虑」「这一程」「下一段」这类空泛的词，同一批的标题要用不同的公式。",
+    "8b. 人设里的身份描述（如年龄、职业、背景、读者）是写作素材，不是标题。不要把它原样当标题，要写成这个人身上发生的一件具体的事。",
     "9. angle 用一两句说明这篇接在故事线的哪一步、写什么新进展，不超过 80 个字。",
+    playbookBlock(persona.presetId),
   ].join("\n");
+  const personaLines = [
+    persona.background, persona.stage, persona.audience, persona.name, ...anchors, ...tags,
+  ].map((line) => String(line || "").replace(/^#/, "").trim()).filter(Boolean);
 
   const user = [
     `【用户自己写的人设提示词】生成前逐句读完，全部遵守：\n${promptBlock}`,
@@ -165,56 +212,67 @@ export async function POST(req: Request) {
     .filter(Boolean)
     .join("\n");
 
-  try {
-    const { text, model } = await runCfText({
-      system,
-      user,
-      maxTokens: 900,
-      temperature: 0.75,
-    });
-
-    let parsed: unknown;
-    try {
-      parsed = extractJsonArray(text);
-    } catch {
-      return NextResponse.json({ error: "模型返回无法解析" }, { status: 502 });
-    }
-
-    if (!Array.isArray(parsed)) {
-      return NextResponse.json({ error: "模型返回不是数组" }, { status: 502 });
-    }
-
+  const parse = (text: string) => {
+    const parsed = extractJsonArray(text);
+    if (!Array.isArray(parsed)) throw new Error("模型返回不是数组");
     const byId = new Map<string, { titleHint: string; angle: string }>();
     for (const item of parsed) {
       if (!item || typeof item !== "object") continue;
-      const row = item as {
-        id?: string;
-        titleHint?: string;
-        title?: string;
-        angle?: string;
-      };
+      const row = item as { id?: string; titleHint?: string; title?: string; angle?: string };
       const topicId = String(row.id || "").trim();
       const titleHint = clipChars(String(row.titleHint || row.title || ""), 20);
-      const angle = String(row.angle || "")
-        .trim()
-        .slice(0, 160);
+      const angle = String(row.angle || "").trim().slice(0, 160);
       if (!topicId || !titleHint || !angle) continue;
       byId.set(topicId, { titleHint, angle });
     }
+    return byId;
+  };
+
+  try {
+    const accepted = new Map<string, { titleHint: string; angle: string }>();
+    let model = "";
+    let pending = posts;
+    let nudge = "";
+    for (let round = 0; round < 2 && pending.length; round++) {
+      const result = await runCfText({
+        system,
+        user: nudge ? `${user}\n\n${nudge}` : user,
+        maxTokens: 900,
+        temperature: round ? 0.9 : 0.75,
+      });
+      model = result.model;
+      let byId: Map<string, { titleHint: string; angle: string }>;
+      try {
+        byId = parse(result.text);
+      } catch {
+        continue;
+      }
+      const rejected: string[] = [];
+      for (const p of pending) {
+        const hit = byId.get(p.id);
+        if (!hit) continue;
+        const placeholder = String(p.titleHint || "").trim();
+        let titleHint = hit.titleHint;
+        if (placeholder && !/第\s*\d+/.test(placeholder) && titleHint.startsWith(placeholder)) {
+          titleHint = titleHint.slice(placeholder.length).replace(/^[｜|:：\s]+/, "");
+        }
+        const others = [...usedTitles, ...[...accepted.values()].map((t) => t.titleHint)];
+        const problem = titleProblem(titleHint, personaLines, others);
+        if (problem) {
+          rejected.push(`《${titleHint}》${problem}`);
+          continue;
+        }
+        accepted.set(p.id, { titleHint, angle: hit.angle });
+      }
+      pending = pending.filter((p) => !accepted.has(p.id));
+      nudge = pending.length
+        ? `上一次这些标题不能用：${rejected.join("；") || "没有按 id 返回"}。只重写 id 为 ${pending.map((p) => p.id).join("、")} 的条目，换一个公式和一件更具体的事，仍然输出完整 JSON 数组。`
+        : "";
+    }
 
     const topics = posts.map((p) => {
-      const hit = byId.get(p.id);
-      const placeholder = String(p.titleHint || "").trim();
-      let titleHint = hit?.titleHint || "";
-      if (placeholder && !/第\s*\d+/.test(placeholder) && titleHint.startsWith(placeholder)) {
-        titleHint = titleHint.slice(placeholder.length).replace(/^[｜|:：\s]+/, "");
-        if (Array.from(titleHint).length < 4) titleHint = "";
-      }
-      return {
-        id: p.id,
-        titleHint,
-        angle: titleHint ? hit?.angle || "" : "",
-      };
+      const hit = accepted.get(p.id);
+      return { id: p.id, titleHint: hit?.titleHint || "", angle: hit?.angle || "" };
     });
 
     if (!topics.some((t) => t.titleHint && t.angle)) {

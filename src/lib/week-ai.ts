@@ -31,6 +31,7 @@ export async function generateWeekTopicsWithAi(input: {
     headers: await withAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       persona: {
+        presetId: input.persona.presetId,
         name: input.persona.name,
         age: input.persona.age,
         gender: input.persona.gender,
@@ -45,7 +46,7 @@ export async function generateWeekTopicsWithAi(input: {
       phaseLabel: input.phaseLabel,
       phaseFocus: input.phaseFocus,
       planningPrompt: plannerFor(input.persona).prompt,
-      earlier: input.earlier.slice(0, 12),
+      earlier: input.earlier.slice(-12),
       posts: input.posts.map((post) => ({
         id: post.id,
         pillar: post.pillar,
@@ -56,7 +57,7 @@ export async function generateWeekTopicsWithAi(input: {
       })),
       usedTitles: input.earlier.map((note) => note.title).filter(Boolean),
     }),
-  });
+  }, { promptLogin: false });
 
   const data = (await res.json().catch(() => null)) as {
     topics?: WeekTopicPatch[];
