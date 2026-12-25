@@ -8,6 +8,7 @@ import { InsightSpotArt } from "@/components/sketchbook-art";
 import { polishInsightCards } from "@/lib/insight-ai";
 import { processInsights, recommendPostsForInsight } from "@/lib/insights";
 import { insightPlaceholderForPersona, pillarLabel } from "@/lib/persona";
+import { VoiceInputButton } from "@/components/voice-input-button";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -70,7 +71,7 @@ export function InsightInbox() {
               <span className="ink-underline">灵感收集箱</span>
             </h3>
             <p className="mt-1 text-sm text-[var(--ink-soft)]">
-              不定期粘贴零散想法。我会帮你润色措辞，并优先推荐到还没发布、更靠前的笔记。
+              不定期粘贴零散想法，也可以按住麦克风直接说。我会帮你润色措辞，并优先推荐到还没发布、更靠前的笔记。
             </p>
           </div>
           {insights.length > 0 ? (
@@ -78,7 +79,17 @@ export function InsightInbox() {
           ) : null}
         </div>
         <div className="mt-4 space-y-2">
-          <Label htmlFor="insight-raw">近期感悟</Label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label htmlFor="insight-raw">近期感悟</Label>
+            <VoiceInputButton
+              disabled={busy}
+              onError={setError}
+              onText={(text) => {
+                setError(null);
+                setRaw((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n${text}` : text));
+              }}
+            />
+          </div>
           <Textarea
             id="insight-raw"
             value={raw}

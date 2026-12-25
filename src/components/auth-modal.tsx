@@ -13,6 +13,8 @@ type Props = {
   onModeChange: (mode: "login" | "register") => void;
   onClose: () => void;
   onSuccess: () => void;
+  /** Set when the free quota ran out; null when the user opened the dialog themselves. */
+  quotaMessage?: string | null;
 };
 
 /** Stop the page underneath from scrolling while the keyboard tries to reveal the focused field. */
@@ -83,6 +85,7 @@ export function AuthModal({
   onModeChange,
   onClose,
   onSuccess,
+  quotaMessage,
 }: Props) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -220,11 +223,15 @@ export function AuthModal({
           <div>
             <p id="auth-title" className="font-display text-[1.35rem] leading-tight text-[var(--ink)]">
               <span className="ink-underline">
-                {mode === "login" ? "登录后继续生成" : "注册后继续生成"}
+                {quotaMessage
+                  ? mode === "login" ? "登录后继续生成" : "注册后继续生成"
+                  : mode === "login" ? "登录" : "注册账号"}
               </span>
             </p>
             <p className="mt-2 text-xs leading-5 text-[var(--ink-soft)]">
-              未登录可先免费生成 9 次；第 10 次起需要登录或注册，便于同步规划。
+              {quotaMessage
+                ? `${quotaMessage}已排好的规划和笔记会一起存进账号。`
+                : "登录后规划和笔记会同步到账号，换设备也能接着用。"}
             </p>
           </div>
           <Button
@@ -353,8 +360,8 @@ export function AuthModal({
             {busy
               ? "请稍候…"
               : mode === "login"
-                ? "登录并继续生成"
-                : "注册并继续"}
+                ? "登录"
+                : "注册"}
           </Button>
         </form>
       </div>

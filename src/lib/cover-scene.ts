@@ -290,19 +290,22 @@ export function distillCoverVisualPrompt(input: CoverDistillInput): string {
   const illustration = /卡通|插画|扁平|动漫|illustration|flat design/i.test(
     `${userPrompt} ${styles.join(" ")}`,
   );
+  const keepMedium = Boolean(input.seriesLook);
 
   return uniqueKeywords([
     userBits,
     scene,
     objects.join(", "),
     styles.join(", "),
-    illustration
-      ? "illustrated vertical cover, stylized, not a live-action photo"
-      : COVER_LIVED_IN_LOOK_EN,
+    keepMedium
+      ? "same medium and rendering style as the reference image"
+      : illustration
+        ? "illustrated vertical cover, stylized, not a live-action photo"
+        : COVER_LIVED_IN_LOOK_EN,
     "vertical 3:4 cover",
-    illustration ? "soft illustrated lighting" : "mixed indoor and window light",
-    illustration ? null : "natural colors, slight film grain",
-    "shallow depth of field",
+    keepMedium ? null : illustration ? "soft illustrated lighting" : "mixed indoor and window light",
+    keepMedium || illustration ? null : "natural colors, slight film grain",
+    keepMedium ? null : "shallow depth of field",
     wantsPerson
       ? "natural candid person, correct anatomy"
       : illustration

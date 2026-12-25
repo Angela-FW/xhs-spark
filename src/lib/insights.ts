@@ -224,28 +224,51 @@ export function processInsights(
   });
 }
 
-/** Inspirations not yet attached to a live note, and not already used as a note's direction. */
-export function openDirectionInsights(
+export type InsightSuggestion = { id: string; text: string; reason: string };
+
+/** Inspirations worth offering for this note's body, most relevant first. Never auto-applied. */
+export function recommendInsightsForPost(
   insights: InsightCard[],
-  posts: { id: string; titleHint?: string; angle?: string; draft?: { body?: string } }[],
-): { text: string; pillar: PillarId }[] {
-  const live = new Set(posts.map((post) => post.id));
-  const usedText = posts
-    .map((post) => `${post.titleHint || ""}\n${post.angle || ""}\n${post.draft?.body || ""}`)
-    .join("\n")
-    .replace(/\s/g, "");
-  const out: { text: string; pillar: PillarId }[] = [];
-  for (const insight of insights) {
-    const used = (insight.assignedPostIds || []).some((id) => live.has(id));
-    if (used) continue;
-    const text = (insight.raw || insight.polished || insight.summary || "").trim();
-    if (text.length < 4) continue;
-    const key = text.replace(/\s/g, "").slice(0, 24);
-    if (key.length >= 8 && usedText.includes(key)) continue;
-    out.push({ text: text.slice(0, 240), pillar: insight.pillar });
-    if (out.length >= 8) break;
-  }
-  return out;
+  post: CalendarPost,
+  posts: { id: string; status: string }[],
+  body: string,
+  limit = 4,
+): InsightSuggestion[] {
+  const open = new Set(posts.filter((p) => p.status !== "published").map((p) => p.id));
+  const used = new Set(post.materials.filter((m) => m.usedInBody).map((m) => m.sourceInsightId));
+  const attached = new Set(post.materials.map((m) => m.sourceInsightId));
+  const written = body.replace(/\s/g, "");
+  const topic = collectKeywords(`${post.titleHint} ${post.angle} ${post.draft?.titles?.join(" ") ?? ""}`);
+  return insights
+    .filter((insight) => {
+      if (used.has(insight.id)) return false;
+      if (insight.assignedPostIds.some((id) => id !== post.id && open.has(id))) return false;
+      const key = (insight.raw || insight.polished).replace(/\s/g, "").slice(0, 24);
+      return !(key.length >= 8 && written.includes(key));
+    })
+    .map((insight) => {
+      const text = (insight.raw || insight.polished || insight.summary).trim();
+      const overlap = keywordOverlap(collectKeywords(text), topic);
+      const reasons: string[] = [];
+      let score = 0;
+      if (attached.has(insight.id)) {
+        score += 6;
+        reasons.push("已挂到这篇");
+      }
+      if (insight.pillar === post.pillar) {
+        score += 3;
+        reasons.push("栏目一致");
+      }
+      if (overlap) {
+        score += Math.min(4, overlap * 1.2);
+        reasons.push("和标题相关");
+      }
+      return { id: insight.id, text: text.slice(0, 300), reason: reasons.join(" · ") || "新灵感", score, at: insight.createdAt };
+    })
+    .filter((item) => item.text.length >= 4)
+    .sort((a, b) => b.score - a.score || b.at.localeCompare(a.at))
+    .slice(0, limit)
+    .map(({ id, text, reason }) => ({ id, text, reason }));
 }
 
 export function recommendPostsForInsight(

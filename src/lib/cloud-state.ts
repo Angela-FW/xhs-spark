@@ -73,6 +73,7 @@ export async function fetchCloudState(
       Authorization: `Bearer ${token}`,
       Accept: "application/json",
     },
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -93,7 +94,7 @@ export async function fetchCloudState(
 export async function fetchCloudStateWithRetry(
   userId: string,
   accessToken?: string,
-  attempts = 3,
+  attempts = 2,
 ): Promise<{ data: AppState; updatedAt: string } | null> {
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
@@ -107,14 +108,61 @@ export async function fetchCloudStateWithRetry(
   throw lastErr instanceof Error ? lastErr : new Error("cloud pull failed");
 }
 
-/** Realtime needs a direct wss:// to Supabase; skipped when using HTTP proxy. */
+async function fetchCloudUpdatedAt(userId: string, accessToken?: string): Promise<string> {
+  const token = await resolveAccessToken(accessToken);
+  const url = toSupabaseProxyUrl(
+    `${supabaseUrl().replace(/\/$/, "")}/rest/v1/planner_state?user_id=eq.${encodeURIComponent(userId)}&select=updated_at`,
+  );
+  const res = await fetch(url, {
+    headers: {
+      apikey: supabaseAnonKey(),
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`检查更新失败 ${res.status}`);
+  const rows = (await res.json()) as { updated_at?: string }[] | null;
+  return rows?.[0]?.updated_at ?? "";
+}
+
+const CHANGE_CHECK_MS = 4000;
+
+/**
+ * Realtime needs a direct wss:// to Supabase, which the HTTP proxy can't carry.
+ * Instead poll only `updated_at` while the page is visible, and call `onChange`
+ * when another device saved. `knownAt` is this device's own last save, so its
+ * own uploads don't trigger a pull.
+ */
 export function subscribePlannerState(
-  _userId: string,
+  userId: string,
   onChange: () => void,
+  opts: { getToken?: () => string | undefined; knownAt?: () => string } = {},
 ): () => void {
-  void _userId;
-  void onChange;
-  return () => {};
+  let last = "";
+  let checking = false;
+  let stopped = false;
+  const check = async () => {
+    if (stopped || checking || document.visibilityState !== "visible") return;
+    checking = true;
+    try {
+      const remoteAt = await fetchCloudUpdatedAt(userId, opts.getToken?.());
+      if (stopped || !remoteAt) return;
+      const changed = last && remoteAt !== last && remoteAt !== opts.knownAt?.();
+      last = remoteAt;
+      if (changed) onChange();
+    } catch {
+      /* next tick retries; the slower full poll is the fallback */
+    } finally {
+      checking = false;
+    }
+  };
+  void check();
+  const id = window.setInterval(check, CHANGE_CHECK_MS);
+  return () => {
+    stopped = true;
+    window.clearInterval(id);
+  };
 }
 
 export async function saveCloudState(

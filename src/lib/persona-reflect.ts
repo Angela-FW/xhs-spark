@@ -1,5 +1,6 @@
 "use client";
 
+import { aiFetch } from "@/lib/ai-fetch";
 import { withAuthHeaders } from "@/lib/auth-fetch";
 import {
   mergePersonaFromPublished,
@@ -30,7 +31,7 @@ export async function reflectPersonaFromNotes(
     .filter((note) => note.title);
   if (!notes.length) return null;
 
-  const res = await fetch("/api/persona-reflect", {
+  const res = await aiFetch("/api/persona-reflect", {
     method: "POST",
     headers: await withAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
@@ -44,7 +45,7 @@ export async function reflectPersonaFromNotes(
       },
       notes,
     }),
-  });
+  }, { promptLogin: false });
   const data = (await res.json().catch(() => null)) as {
     voice?: string;
     trustAnchors?: string[];

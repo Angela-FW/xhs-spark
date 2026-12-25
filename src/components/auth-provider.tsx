@@ -13,38 +13,22 @@ import {
 import type { Session, User } from "@supabase/supabase-js";
 import { isAuthConfigured } from "@/lib/cloud-env";
 import { getSupabaseBrowser } from "@/lib/supabase-browser";
-import { AuthModal } from "@/components/auth-modal";
+import dynamic from "next/dynamic";
 
-/** Free generate clicks without login; the next one requires sign-in. */
-export const FREE_GENERATE_LIMIT = 9;
-const FREE_GEN_STORAGE_KEY = "restart-free-gen-count-v2";
-
-function readFreeGenCount(): number {
-  if (typeof window === "undefined") return 0;
-  try {
-    const n = Number(localStorage.getItem(FREE_GEN_STORAGE_KEY) || "0");
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function bumpFreeGenCount(): number {
-  const next = readFreeGenCount() + 1;
-  try {
-    localStorage.setItem(FREE_GEN_STORAGE_KEY, String(next));
-  } catch {
-    /* ignore quota / private mode */
-  }
-  return next;
-}
+const AuthModal = dynamic(
+  () => import("@/components/auth-modal").then((m) => m.AuthModal),
+  { ssr: false },
+);
+import { LOGIN_REQUIRED_EVENT } from "@/lib/ai-fetch";
+import { freeLimitMessage } from "@/lib/free-quota";
+import { withAuthHeaders } from "@/lib/auth-fetch";
 
 type AuthApi = {
   ready: boolean;
   authEnabled: boolean;
   user: User | null;
   session: Session | null;
-  /** Gate AI「生成」：未登录可免费点满 FREE_GENERATE_LIMIT 次，第 N+1 次再弹登录. */
+  /** Before AI「生成」：未登录且免费次数已用完时弹登录。次数由服务端记，这里只查不扣。 */
   requireAuth: () => Promise<boolean>;
   openAuth: (mode?: "login" | "register") => void;
   signOut: () => Promise<void>;
@@ -58,6 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<"login" | "register">("login");
+  const [quotaMessage, setQuotaMessage] = useState<string | null>(null);
   const pendingRef = useRef<((ok: boolean) => void) | null>(null);
 
   useEffect(() => {
@@ -102,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const openAuth = useCallback((mode: "login" | "register" = "login") => {
+    setQuotaMessage(null);
     setModalMode(mode);
     setModalOpen(true);
   }, []);
@@ -113,17 +99,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (process.env.NODE_ENV !== "production") {
       return Promise.resolve(true);
     }
-    const used = readFreeGenCount();
-    if (used < FREE_GENERATE_LIMIT) {
-      bumpFreeGenCount();
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      pendingRef.current = resolve;
+    return (async () => {
+      try {
+        const res = await fetch("/api/ai-quota", {
+          cache: "no-store",
+          headers: await withAuthHeaders(),
+        });
+        const data = (await res.json()) as { unlimited?: boolean; remaining?: number };
+        if (data.unlimited || (data.remaining ?? 1) > 0) return true;
+      } catch {
+        // Can't tell: let the server decide when the generate call arrives.
+        return true;
+      }
+      return new Promise<boolean>((resolve) => {
+        pendingRef.current = resolve;
+        setQuotaMessage(freeLimitMessage());
+        setModalMode("register");
+        setModalOpen(true);
+      });
+    })();
+  }, [authEnabled, session?.user]);
+
+  // The server refused an AI call because the free quota is used up.
+  useEffect(() => {
+    const show = (event: Event) => {
+      setQuotaMessage((event as CustomEvent<string>).detail || freeLimitMessage());
       setModalMode("register");
       setModalOpen(true);
-    });
-  }, [authEnabled, session?.user]);
+    };
+    window.addEventListener(LOGIN_REQUIRED_EVENT, show);
+    return () => window.removeEventListener(LOGIN_REQUIRED_EVENT, show);
+  }, []);
 
   const signOut = useCallback(async () => {
     const sb = getSupabaseBrowser();
@@ -150,6 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       <AuthModal
         open={modalOpen}
         mode={modalMode}
+        quotaMessage={quotaMessage}
         onModeChange={setModalMode}
         onClose={() => {
           setModalOpen(false);

@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
     const image = incoming.get("image");
     const series = String(incoming.get("series") ?? "") === "1";
     const typedPrompt = String(incoming.get("prompt") ?? "").trim();
+    const refMode = String(incoming.get("mode") ?? "") === "style" ? "style" : "keep";
     const prompt = series
       ? buildCoverImagePrompt(
           seriesReferencePrompt(
@@ -41,7 +42,9 @@ export async function POST(req: NextRequest) {
         )
       : buildCoverImagePrompt(
           typedPrompt
-            ? `${typedPrompt}. Keep the same person, pose, palette, and composition as the reference image.`
+            ? refMode === "style"
+              ? typedPrompt
+              : `${typedPrompt}. Keep the same person, pose, palette, and composition as the reference image.`
             : "",
         );
 
@@ -68,6 +71,7 @@ export async function POST(req: NextRequest) {
       prompt,
       seed,
       image: dataUrl,
+      refMode: series ? "keep" : refMode,
     });
     if (!result.ok) {
       return jsonError(kolorsErrorMessage(result.status, result.detail), result.status, result.detail);

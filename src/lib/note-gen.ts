@@ -185,16 +185,8 @@ export function readableTitleOptions(
   };
 }
 
-function materialBits(post: CalendarPost, extraNote: string): string[] {
-  const fromMats = post.materials
-    .map((m) => (m.polished || m.summary || "").trim())
-    .filter(Boolean);
-  const lines: string[] = [];
-  if (extraNote.trim()) lines.push(extraNote.trim());
-  for (const m of fromMats.slice(0, 6)) {
-    lines.push(m.replace(/\s+/g, " ").trim());
-  }
-  return lines;
+function materialBits(extraNote: string): string[] {
+  return extraNote.trim() ? [extraNote.trim()] : [];
 }
 
 function cleanTitle(input: string): string {
@@ -674,7 +666,7 @@ export function buildBody(
   bodySeed = 0,
   sections?: string[],
 ): string {
-  const bits = materialBits(post, extraNote);
+  const bits = materialBits(extraNote);
   const seed = hashSeed(`${post.id}:${titleHook}:${extraNote}:${bodySeed}`);
   const diaryTitle = titleHook.replace(/\s/g, "");
   const diary = post.lane === "求职日记" || /^求职第?\d+天/.test(diaryTitle);

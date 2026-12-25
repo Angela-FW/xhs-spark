@@ -28,8 +28,8 @@ export type LaneContext = {
   earlierInLane: PlannedNote[];
   /** Highest 求职第N天 already written anywhere, including later drafts. */
   diaryFloor?: number;
-  /** Unused inspiration cards that can steer this note. */
-  insights?: { text: string; pillar?: string }[];
+  /** True when a title repeats a theme already on the calendar. */
+  taken?: (title: string) => boolean;
 };
 
 export type LaneDef = {
@@ -534,8 +534,8 @@ function resignPlanner(persona: CreatorPersona): PersonaPlanner {
         const progressed =
           latestProgress(ctx.earlierInLane) != null || maxDiaryDay(ctx.earlier) > 0;
         if (progressed) {
-          const title = `${prefix}｜往后`;
-          return Array.from(title).length <= 20 ? title : prefix;
+          const title = diaryTitle(prefix, ctx.persona, ctx.earlier, "");
+          return title !== prefix ? title : `${prefix}｜这一段的新进展`;
         }
         return diaryTitle(prefix, ctx.persona, ctx.earlier, subject);
       },
@@ -843,35 +843,24 @@ export function nextLane(
   return leastFilled(planner, earlier, planner.lanes);
 }
 
-function takeInsight(
-  ctx: LaneContext,
-  pillar: string,
-): { text: string; pillar?: string } | null {
-  const pool = ctx.insights;
-  if (!pool?.length) return null;
-  const match = pool.findIndex((item) => item.pillar === pillar);
-  const index = match >= 0 ? match : 0;
-  const [item] = pool.splice(index, 1);
-  return item ?? null;
-}
-
+/** Titles follow the persona's storyline only; inspirations are offered later in the editor. */
 export function topicForLane(
   lane: LaneDef,
   ctx: LaneContext,
 ): { title: string; angle: string } {
   const earlier = ctx.earlier?.length ? ctx.earlier : ctx.earlierInLane;
   const subject = takeSubject(ctx.persona, earlier, lane.label, ctx.earlierInLane);
-  const insight = takeInsight(ctx, lane.pillar);
-  // A long inspiration steers the angle. Only a short clause may become the title.
-  const insightLine = insight ? calendarTitle(insight.text, 16) : "";
-  const lead = insightLine || subject.text;
-  const angle = angleFor(lane, subject.text, ctx, subject.continued);
-  return {
-    title: lane.title(lead, ctx, subject.continued),
-    angle: insight
-      ? `${angle}走向用这条灵感里的事实：「${clip(insight.text, 80)}」。`
-      : angle,
-  };
+  let title = lane.title(subject.text, ctx, subject.continued);
+  const taken = ctx.taken;
+  if (taken?.(title)) {
+    const others = personaSubjects(ctx.persona).filter((line) => line !== subject.text);
+    const options = [
+      lane.title(subject.text, ctx, true),
+      ...others.flatMap((line) => [lane.title(line, ctx, false), lane.title(line, ctx, true)]),
+    ];
+    title = options.find((option) => !taken(option)) ?? `${lane.label}第${ctx.earlierInLane.length + 1}篇`;
+  }
+  return { title, angle: angleFor(lane, subject.text, ctx, subject.continued) };
 }
 
 export function calendarOrigin(posts: PlannedNote[], weekStart: string): string {

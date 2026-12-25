@@ -17,6 +17,8 @@ export async function runKolors(opts: {
   seed: number;
   /** data URL or public URL for img2img */
   image?: string;
+  /** keep: stay on the reference. style: borrow palette and mood, let the text lead. */
+  refMode?: "keep" | "style";
 }): Promise<KolorsResult> {
   const payload: Record<string, unknown> = {
     model: KOLORS_MODEL,
@@ -28,7 +30,11 @@ export async function runKolors(opts: {
     seed: opts.seed,
     negative_prompt: NEGATIVE,
   };
-  if (opts.image) {
+  if (opts.image && opts.refMode === "style") {
+    payload.image = opts.image;
+    payload.guidance_scale = 7;
+    payload.num_inference_steps = 30;
+  } else if (opts.image) {
     payload.image = opts.image;
     // Text guidance fights the reference. Keep it low so the picture stays put.
     payload.guidance_scale = 4;

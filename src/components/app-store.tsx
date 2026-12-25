@@ -17,6 +17,7 @@ import {
   type PendingCalibration,
   activateWorkspace,
   attachMaterial,
+  markInsightsUsed,
   clearPlannerStorage,
   createInitialState,
   PLANNER_STORAGE_CLEARED_EVENT,
@@ -57,7 +58,6 @@ import { applyPending, proposeFromFeedback, undoLastSnapshot } from "@/lib/calib
 import type { CreatorPersona } from "@/lib/persona";
 import { MAX_SAVED_PERSONAS, MAX_CUSTOM_PERSONAS, customPersonaCount, phaseForWeek, phaseLabel, type PresetId } from "@/lib/persona";
 import { generateWeekTopicsWithAi } from "@/lib/week-ai";
-import { openDirectionInsights } from "@/lib/insights";
 import type { CalendarPost } from "@/lib/year-calendar";
 
 type StoreApi = {
@@ -67,6 +67,7 @@ type StoreApi = {
   addInsights: (cards: InsightCard[]) => void;
   deleteInsight: (insightId: string) => void;
   assignInsight: (insightId: string, postId: string) => void;
+  markInsightsInBody: (postId: string, insightIds: string[]) => void;
   setPostStatus: (
     postId: string,
     status: "planned" | "drafted" | "published",
@@ -180,12 +181,29 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      setState(rewriteCollidingPlannedPosts(loadState()));
+      setState(loadState());
     } catch (err) {
       console.error("loadState failed, keeping seed calendar", err);
     } finally {
       setHydrated(true);
     }
+    // Re-planning every unwritten note is the slowest part of opening the app.
+    // Paint the saved calendar first and fix collisions once the page is idle.
+    const run = () => {
+      try {
+        setState((current) => rewriteCollidingPlannedPosts(current));
+      } catch (err) {
+        console.error("rewriteCollidingPlannedPosts failed", err);
+      }
+    };
+    const hasIdle = typeof window.requestIdleCallback === "function";
+    const handle = hasIdle
+      ? window.requestIdleCallback(run, { timeout: 2000 })
+      : window.setTimeout(run, 300);
+    return () => {
+      if (hasIdle) window.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
+    };
   }, []);
 
   // After Safari clears website data, a background tab can still hold old React
@@ -343,6 +361,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         insightId,
       );
     });
+  }, []);
+
+  const markInsightsInBody = useCallback((postId: string, insightIds: string[]) => {
+    setState((s) => markInsightsUsed(s, postId, insightIds, () => newId("mat")));
   }, []);
 
   const setPostStatus = useCallback(
@@ -589,7 +611,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       persona: next.persona,
       posts: added,
       earlier,
-      insights: openDirectionInsights(next.insights, next.posts),
       phaseLabel: phase?.label || phaseLabel(phaseId, next.persona),
       phaseFocus: phase?.focus || "",
     })
@@ -664,6 +685,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addInsights,
       deleteInsight,
       assignInsight,
+      markInsightsInBody,
       setPostStatus,
       saveDraft,
       publishDraft,
@@ -700,6 +722,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addInsights,
       deleteInsight,
       assignInsight,
+      markInsightsInBody,
       setPostStatus,
       saveDraft,
       publishDraft,

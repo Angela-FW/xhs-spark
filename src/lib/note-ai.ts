@@ -4,9 +4,11 @@ import {
   humanAngle,
   type GeneratedNote,
 } from "@/lib/note-gen";
+import { aiFetch, LoginRequiredError } from "@/lib/ai-fetch";
 import { withAuthHeaders } from "@/lib/auth-fetch";
 import type { CollectionSeriesContext } from "@/lib/collection-series";
 import type { CreatorPersona } from "@/lib/persona";
+import { userPersonaPrompt } from "@/lib/persona-brief";
 import type { CalendarPost } from "@/lib/year-calendar";
 
 const MAX_ATTEMPTS = 3;
@@ -17,66 +19,12 @@ export type NoteBodyResult = {
   source: "ai" | "local";
   attempts: number;
   error?: string;
-};
-
-export type NoteInsightFact = {
-  id: string;
-  raw?: string;
-  polished?: string;
-  assignedPostIds?: string[];
+  /** The free quota ran out; signing in is the way forward. */
+  loginRequired?: boolean;
 };
 
 function sleep(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function tidyFact(value: string | undefined): string {
-  return (value || "").replace(/[ \t]+\n/g, "\n").trim();
-}
-
-/** Prefer original 灵感原文, then polished material, then summary. */
-export function materialsForPrompt(
-  post: CalendarPost,
-  insights?: NoteInsightFact[],
-): string[] {
-  const out: string[] = [];
-  for (const m of post.materials) {
-    const insight = m.sourceInsightId
-      ? insights?.find((i) => i.id === m.sourceInsightId)
-      : undefined;
-    const raw = tidyFact(insight?.raw);
-    const polished = tidyFact(m.polished || insight?.polished);
-    const summary = tidyFact(m.summary);
-    const t =
-      (raw && raw.length >= polished.length ? raw : "") ||
-      polished ||
-      raw ||
-      summary;
-    if (t) out.push(t);
-  }
-  return out.slice(0, 8);
-}
-
-function inboxForPrompt(
-  post: CalendarPost,
-  insights?: NoteInsightFact[],
-): string[] {
-  const attached = new Set(
-    post.materials
-      .map((item) => item.sourceInsightId)
-      .filter((id): id is string => Boolean(id)),
-  );
-  const out: string[] = [];
-  for (const insight of insights ?? []) {
-    if (insight.id && attached.has(insight.id)) continue;
-    if ((insight.assignedPostIds || []).some((id) => id && id !== post.id)) continue;
-    const text = tidyFact(insight.raw) || tidyFact(insight.polished);
-    if (text.length < 4) continue;
-    if (out.includes(text)) continue;
-    out.push(text.slice(0, 240));
-    if (out.length >= 6) break;
-  }
-  return out;
 }
 
 async function fetchNoteBodyOnce(
@@ -85,11 +33,10 @@ async function fetchNoteBodyOnce(
   title: string,
   extraNote: string,
   previousBody?: string,
-  insights?: NoteInsightFact[],
   preserveUserEdit = false,
   series?: CollectionSeriesContext | null,
 ): Promise<string> {
-  const res = await fetch("/api/note-generate", {
+  const res = await aiFetch("/api/note-generate", {
     method: "POST",
     headers: await withAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
@@ -97,8 +44,6 @@ async function fetchNoteBodyOnce(
       angle: post.angle ? humanAngle(post.angle) : "",
       format: post.format,
       pillar: post.pillar,
-      materials: materialsForPrompt(post, insights),
-      inbox: inboxForPrompt(post, insights),
       persona: {
         name: persona.name,
         age: persona.age,
@@ -137,11 +82,11 @@ export async function generateNoteBodyWithRetry(
   extraNote: string,
   bodySeed = 0,
   previousBody?: string,
-  insights?: NoteInsightFact[],
   preserveUserEdit = false,
   series?: CollectionSeriesContext | null,
 ): Promise<NoteBodyResult> {
   let lastError = "";
+  let needLogin = false;
 
   const attempts = preserveUserEdit ? 1 : MAX_ATTEMPTS;
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -152,13 +97,25 @@ export async function generateNoteBodyWithRetry(
         title,
         extraNote,
         previousBody,
-        insights,
         preserveUserEdit,
         series,
       );
       return { body, source: "ai", attempts: attempt };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
+      if (err instanceof LoginRequiredError) {
+        if (preserveUserEdit && previousBody?.trim()) {
+          needLogin = true;
+          break;
+        }
+        return {
+          body: buildBody(post, persona, extraNote, title, bodySeed, series?.sections),
+          source: "local",
+          attempts: attempt,
+          error: lastError,
+          loginRequired: true,
+        };
+      }
       if (attempt < attempts) {
         await sleep(RETRY_DELAY_MS * attempt);
       }
@@ -172,7 +129,8 @@ export async function generateNoteBodyWithRetry(
       body: fact && !base.includes(fact) ? `${base}\n\n${fact}` : base,
       source: "local",
       attempts,
-      error: "已把补充接在文末，你改过的正文没有重写",
+      error: needLogin ? lastError : "已把补充接在文末，你改过的正文没有重写",
+      loginRequired: needLogin || undefined,
     };
   }
 
@@ -193,7 +151,6 @@ export async function generateNoteBodyForPost(
   bodySeed = 0,
   keepTitles?: string[],
   previousBody?: string,
-  insights?: NoteInsightFact[],
   preserveUserEdit = false,
   series?: CollectionSeriesContext | null,
 ): Promise<{ note: GeneratedNote; result: NoteBodyResult }> {
@@ -211,7 +168,6 @@ export async function generateNoteBodyForPost(
     extraNote,
     bodySeed,
     previousBody,
-    insights,
     preserveUserEdit,
     series,
   );
@@ -223,4 +179,35 @@ export async function generateNoteBodyForPost(
     },
     result,
   };
+}
+
+/** Weave inspirations the user picked into the current body, keeping the rest of their text. */
+export async function polishInsightsIntoBody(input: {
+  persona: CreatorPersona;
+  title: string;
+  titles: string[];
+  body: string;
+  insights: string[];
+  signal?: AbortSignal;
+}): Promise<string> {
+  const picked = input.insights.map((text, i) => `${i + 1}. ${text.slice(0, 300)}`).join("\n");
+  const instruction = input.body.trim()
+    ? `把下面这些灵感润色后自然地写进正文：放到最合适的位置，改成和正文一样的口吻，事实不要改。正文原有的句子尽量保留，只做衔接需要的小改动。\n${picked}`
+    : `根据标题和下面这些灵感写一篇正文，事实不要改：\n${picked}`;
+  const res = await aiFetch("/api/editor-assist", {
+    method: "POST",
+    signal: input.signal,
+    headers: await withAuthHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      kind: "body",
+      instruction,
+      title: input.title,
+      titles: input.titles,
+      body: input.body,
+      context: userPersonaPrompt(input.persona).slice(0, 1200),
+    }),
+  });
+  const data = (await res.json().catch(() => null)) as { text?: string; error?: string } | null;
+  if (!res.ok || !data?.text?.trim()) throw new Error(data?.error || "灵感没能写进正文，请重试。");
+  return data.text.trim();
 }

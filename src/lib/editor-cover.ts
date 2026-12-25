@@ -1,4 +1,4 @@
-import { firstSeriesCoverPost } from "./collection-series";
+import { seriesCoverPost } from "./collection-series";
 import { composeTypographicCover, extractCoverTextRequest, overlayCoverText, parseCoverBrief, shouldUseLocalTypographicCover } from "./cover-compose";
 import { editCoverFromFile, generateCoverFromSeries, generateCoverImage } from "./cover-image";
 import { loadCoverKeys, toCoverCredentials } from "./cover-keys";
@@ -14,6 +14,27 @@ export function coverMethod(post: CalendarPost, state: AppState, title: string, 
   if (kind === "diary") return kind;
   if (shouldUseLocalTypographicCover(prompt)) return "typography";
   return kind;
+}
+
+/**
+ * Newest cover from another collection, so a series without covers still matches the account's look.
+ * Diary covers are typeset cards, not a look to borrow.
+ */
+async function otherSeriesLook(post: CalendarPost, state: AppState): Promise<Blob | null> {
+  const candidates = state.posts
+    .filter((item) => {
+      if (item.id === post.id || !item.collectionId || item.collectionId === post.collectionId) return false;
+      if (!item.draft?.hasCover) return false;
+      const name = state.collections.find((c) => c.id === item.collectionId)?.name;
+      const title = item.draft.titles?.[item.draft.titleIndex ?? 0] || item.titleHint;
+      return coverSeriesKind(item, title, name, item.draft.coverPrompt ?? "") !== "diary";
+    })
+    .sort((a, b) => (b.draft?.coverUpdatedAt ?? "").localeCompare(a.draft?.coverUpdatedAt ?? ""));
+  for (const item of candidates.slice(0, 3)) {
+    const url = await loadCoverImageUrl(item.id).catch(() => null);
+    if (url) return consumeUrl(url);
+  }
+  return null;
 }
 
 async function consumeUrl(url: string) {
@@ -33,10 +54,12 @@ export async function renderEditorCover(input: {
   extra: string;
   prompt: string;
   reference?: Blob;
+  /** Set when the user supplied the reference themselves; it then overrides series/typography routing. */
+  referenceMode?: "keep" | "style";
   signal: AbortSignal;
 }) {
-  const { post, state, title, body, extra, prompt, reference, signal } = input;
-  const method = coverMethod(post, state, title, prompt);
+  const { post, state, title, body, extra, prompt, reference, referenceMode, signal } = input;
+  const method = reference && referenceMode ? "free" : coverMethod(post, state, title, prompt);
   if (method === "diary") {
     const facts = collectDiaryCoverFacts({
       post, posts: state.posts, persona: state.persona, title, body, extra,
@@ -59,7 +82,7 @@ export async function renderEditorCover(input: {
   let url: string;
   if (reference) {
     const file = new File([reference], "cover.jpg", { type: reference.type });
-    url = await editCoverFromFile(post, file, { ...options, prompt });
+    url = await editCoverFromFile(post, file, { ...options, prompt, mode: referenceMode });
   } else {
     let series: Blob | null = null;
     if (method === "restart") {
@@ -67,14 +90,19 @@ export async function renderEditorCover(input: {
       if (!res.ok) throw new Error("未能加载系列底图，请重试。");
       series = await res.blob();
     } else {
-      const first = firstSeriesCoverPost(post, state.posts);
-      const source = first && await loadCoverImageUrl(first.id);
+      const own = seriesCoverPost(post, state.posts);
+      const source = own && await loadCoverImageUrl(own.id);
       if (source) series = await consumeUrl(source);
     }
+    const look = series ? null : await otherSeriesLook(post, state);
     signal.throwIfAborted();
     url = series
       ? await generateCoverFromSeries(post, series, options)
-      : await generateCoverImage(post, options);
+      : look
+        ? await editCoverFromFile(post, new File([look], "series-look.jpg", { type: look.type || "image/jpeg" }), {
+            ...options, prompt, mode: "style",
+          })
+        : await generateCoverImage(post, options);
   }
   const { lines } = extractCoverTextRequest(prompt, title);
   try {

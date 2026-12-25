@@ -2,11 +2,9 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/components/app-store";
-import { useAuth } from "@/components/auth-provider";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PersonaStamp } from "@/components/sketchbook-art";
 import { SwipeDeleteRow } from "@/components/swipe-delete-row";
-import { pillarLabel } from "@/lib/persona";
 import {
   mondayOfContainingWeek,
   weekStartForWeek,
@@ -101,7 +99,6 @@ export function CalendarBoard({
   const collectionName = new Map(
     (state.collections ?? []).map((collection) => [collection.id, collection.name]),
   );
-  const { requireAuth } = useAuth();
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [publishedOpen, setPublishedOpen] = useState(false);
   const archiveRef = useRef<HTMLElement>(null);
@@ -150,8 +147,7 @@ export function CalendarBoard({
     );
   }
 
-  async function openNote(post: CalendarPost) {
-    if (post.status !== "published" && !(await requireAuth())) return;
+  function openNote(post: CalendarPost) {
     onOpenGenerate(post.id);
   }
 
@@ -189,16 +185,6 @@ export function CalendarBoard({
                 className="min-w-0 flex-1 text-left"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--coral)]">
-                  <span>{post.lane || pillarLabel(post.pillar)}</span>
-                  {post.lane ? null : (
-                    <span className="text-[var(--ink-soft)]">
-                      {post.format === "tips"
-                        ? "干货"
-                        : post.format === "emotion"
-                          ? "情绪"
-                          : "故事"}
-                    </span>
-                  )}
                   <span className="text-[var(--ink-soft)]">{statusLabel(post)}</span>
                   {post.status !== "published" && post.plannedFor ? (
                     <span className="text-[var(--ink-soft)]">{post.plannedFor.slice(5)}</span>

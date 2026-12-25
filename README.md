@@ -9,7 +9,7 @@
 - **多人设**：每人设独立笔记库；顶栏可切换
 - **生文**：站点共用 Cloudflare Workers AI（GLM-4.7-Flash，失败时回退 Qwen3-30B；服务端 `CLOUDFLARE_*`），用户不用配 Key
 - **生图**：每人自备 [硅基流动](https://cloud.siliconflow.cn) Key（免费模型 Kolors，需实名）；登录后同步到账号，**不占用别人额度**
-- **点「生成」**：才弹出登录 / 注册（保护额度，并开启云端同步）
+- **免费额度**：未登录可免费「生成正文」10 次，第 11 次起弹登录 / 注册。次数由服务端记（签名 Cookie + 每个网络每天 40 次的兜底），换浏览器或清 Cookie 也绕不开；标题、AI 助手等轻量修改不占这 10 次，只受每网络每天 120 次的上限。生成失败会退还次数
 
 ## 每次怎么打开
 
@@ -39,7 +39,7 @@ npm run dev -- --port 43123 --hostname 127.0.0.1
 
 1. **Supabase（免费项目）**
    - 创建项目 → Settings → API，复制 Project URL 与 `anon` key
-   - SQL Editor 执行仓库里的 [`supabase/schema.sql`](supabase/schema.sql)（含 `planner_state`、`user_cover_keys`、`user_covers`）。已建过库的项目补跑 [`supabase/migration-user-covers.sql`](supabase/migration-user-covers.sql)
+   - SQL Editor 执行仓库里的 [`supabase/schema.sql`](supabase/schema.sql)（含 `planner_state`、`user_cover_keys`、`user_covers`、`ai_usage`）。已建过库的项目补跑 [`supabase/migration-user-covers.sql`](supabase/migration-user-covers.sql) 和 [`supabase/migration-ai-usage.sql`](supabase/migration-ai-usage.sql)（后者是免费次数的计数表，不跑则不限次数）
    - Authentication → Providers → Email：建议关掉 **Confirm email**（个人用更省事）
    - 把 `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` 写入 `.env.local` 与 Netlify 环境变量
 

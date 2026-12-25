@@ -42,7 +42,6 @@ type Body = {
   phaseFocus?: string;
   planningPrompt?: string;
   earlier?: EarlierIn[];
-  insights?: { text?: string; pillar?: string }[];
   posts?: TopicIn[];
   usedTitles?: string[];
 };
@@ -106,10 +105,6 @@ export async function POST(req: Request) {
       status: String(note.status || "").trim(),
     }))
     .filter((note) => note.title);
-  const insights = (input.insights || [])
-    .map((item) => String(item.text || "").trim().slice(0, 240))
-    .filter((text) => text.length >= 4)
-    .slice(0, 8);
   const planningPrompt = String(input.planningPrompt || "").trim().slice(0, 1800);
   const promptBlock = clipPrompt(
     userPersonaPrompt({
@@ -133,12 +128,14 @@ export async function POST(req: Request) {
     "硬性规则：",
     "1. 只输出 JSON 数组，不要 markdown，不要解释。",
     '2. 每项格式：{"id":"...","titleHint":"...","angle":"..."}',
-    "3. titleHint 最多 20 个字，必须在标点处收住，不能切在词或数字中间。求职日记写成「求职第N天｜一句完整的求职进度」，不要只写「求职第N天」。N 与已排标题里的天数一致，不能改早，也不能每次重算就往后加。进度写这段新的投递、面试、简历或结果，承接上一篇日记。不要写栏目名，不要写成「重启笔记」「求职干货」「求职干」「小日常」，也不要把更新频率写进标题。",
+    "3. titleHint 最多 20 个字，必须在标点处收住，不能切在词或数字中间。求职日记写成「求职第N天｜一句完整的求职进度」，不要只写「求职第N天」。N 与占位标题里的天数一致，不能改早，也不能每次重算就往后加。进度写这段新的投递、面试、简历或结果，承接上一篇日记。不要写栏目名，不要写成「重启笔记」「求职干货」「求职干」「小日常」，也不要把更新频率写进标题。",
     "4. 每条只推进待生成条目里写明的那一个栏目，接已有笔记往下写，不换栏目。",
     "5. 已经出现过的天数、方法、场面不要再写一遍。",
     "6. 题材和边界以用户提示词为准。提示词里写了写什么、不写什么、多久一篇，就按那个来。",
-    "7. 若给了【灵感收集箱】，设计走向时要读。还没写进笔记的灵感，优先写进栏目对得上的那一篇，一条灵感只用一篇。用里面的事实，不要改成另一件事，也不要把无关的灵感硬塞进每一篇。",
-    "8. angle 用一两句说明这篇怎么贴用户原话和用到的灵感，不超过 80 个字。",
+    "7. 先从【已经生成或发布的笔记】理出这个人的故事线：现在走到哪一步，上一篇停在哪里，还有什么后续没交代。每条选题都是这条故事线合理的下一步，不另起炉灶，也不编人设和前文里没有的大事件（拿到 offer、入职、搬家、分手等）。还没发生的结果只写成打算或正在做的事，不替用户编「反馈很好」「拿到面试」这类结果。",
+    "7b. 待生成条目里的「占位标题」只是本地占位，不要沿用它的字，也不要写成「栏目名｜…」「关键词｜…」的开头。只有「求职第N天｜」这类带天数的系列前缀要保留。",
+    "8. titleHint 用小红书爆款标题的写法：具体的数字、时间或处境，口语，有一点反差、悬念或共鸣，让同类读者想点开。不要文艺腔，不要「往后」「真实焦虑」「这一程」这类空泛的词，同一周的标题写法也要错开。",
+    "9. angle 用一两句说明这篇接在故事线的哪一步、写什么新进展，不超过 80 个字。",
   ].join("\n");
 
   const user = [
@@ -157,16 +154,11 @@ export async function POST(req: Request) {
           })
           .join("\n")}`
       : "还没有已写笔记。按人设和爆款阶段写出这一周的开篇，彼此也不要撞题材。",
-    usedTitles.length ? `已用标题：${usedTitles.join(" ｜ ")}` : "",
-    insights.length
-      ? `【灵感收集箱】还没写进笔记的素材。设计这一周的走向时，和栏目相关的用上，无关的跳过：\n${insights
-          .map((text, index) => `${index + 1}. ${text}`)
-          .join("\n")}`
-      : "",
+    usedTitles.length ? `已用标题（新标题不能重复，也不能只换几个字）：${usedTitles.join(" ｜ ")}` : "",
     "待生成条目：",
     ...posts.map(
       (p, i) =>
-        `${i + 1}. id=${p.id}; 栏目=${p.lane || ""}; 已排标题=${p.titleHint || ""}; format=${p.format || "story"}; phase=${p.phase ?? ""}`,
+        `${i + 1}. id=${p.id}; 栏目=${p.lane || ""}; 占位标题=${p.titleHint || ""}; format=${p.format || "story"}; phase=${p.phase ?? ""}`,
     ),
     `请输出长度为 ${posts.length} 的 JSON 数组，id 必须与上面一致。`,
   ]
@@ -212,10 +204,16 @@ export async function POST(req: Request) {
 
     const topics = posts.map((p) => {
       const hit = byId.get(p.id);
+      const placeholder = String(p.titleHint || "").trim();
+      let titleHint = hit?.titleHint || "";
+      if (placeholder && !/第\s*\d+/.test(placeholder) && titleHint.startsWith(placeholder)) {
+        titleHint = titleHint.slice(placeholder.length).replace(/^[｜|:：\s]+/, "");
+        if (Array.from(titleHint).length < 4) titleHint = "";
+      }
       return {
         id: p.id,
-        titleHint: hit?.titleHint || "",
-        angle: hit?.angle || "",
+        titleHint,
+        angle: titleHint ? hit?.angle || "" : "",
       };
     });
 

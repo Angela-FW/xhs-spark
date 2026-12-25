@@ -191,6 +191,22 @@ export function firstSeriesCoverPost(
   return earlier[0] ?? null;
 }
 
+/** This collection's style source: the first earlier cover, else its earliest cover anywhere. */
+export function seriesCoverPost(
+  post: CalendarPost,
+  posts: CalendarPost[],
+): CalendarPost | null {
+  if (!post.collectionId) return null;
+  return firstSeriesCoverPost(post, posts) ?? posts
+    .filter(
+      (item) =>
+        item.id !== post.id &&
+        item.collectionId === post.collectionId &&
+        item.draft?.hasCover,
+    )
+    .sort((a, b) => a.week - b.week || a.indexInWeek - b.indexInWeek)[0] ?? null;
+}
+
 /** Closest earlier note in this collection that already has a cover. */
 export function latestEarlierCoverPost(
   post: CalendarPost,

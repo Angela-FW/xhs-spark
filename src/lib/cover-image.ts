@@ -1,6 +1,6 @@
 import type { CalendarPost } from "./year-calendar";
 import { withAuthHeaders } from "@/lib/auth-fetch";
-import { fitCoverToNoteSize } from "@/lib/cover-compose";
+import { extractCoverTextRequest, fitCoverToNoteSize } from "@/lib/cover-compose";
 import { distillCoverVisualPrompt, userPromptIgnoresNoteTopic } from "@/lib/cover-scene";
 import type { CreatorPersona } from "@/lib/persona";
 
@@ -26,9 +26,12 @@ export function buildCoverPrompt(
       | "stage"
       | "voice"
     >;
+    /** Keep the reference image's medium instead of pushing a phone snapshot. */
+    seriesLook?: boolean;
   },
 ): string {
   return distillCoverVisualPrompt({
+    seriesLook: options?.seriesLook,
     title: options?.title || post.titleHint,
     body: options?.body,
     angle: post.angle,
@@ -259,17 +262,46 @@ export async function editCoverFromFile(
   options?: {
     seed?: number;
     prompt?: string;
+    /** keep (default): stay on the reference. style: borrow its palette and mood, redraw the scene. */
+    mode?: "keep" | "style";
+    title?: string;
+    noteBody?: string;
+    persona?: Pick<
+      CreatorPersona,
+      | "presetId"
+      | "contentMix"
+      | "name"
+      | "background"
+      | "audience"
+      | "stage"
+      | "voice"
+    >;
     credentials?: CoverCredentials;
     signal?: AbortSignal;
   },
 ): Promise<string> {
-  const prompt = resolvePrompt(post, options?.prompt, true);
+  const mode = options?.mode === "style" ? "style" : "keep";
+  // A request to put words on the cover is typeset afterwards; the image model must not see it.
+  const typed = options?.prompt?.trim() ?? "";
+  const imagePrompt = extractCoverTextRequest(typed).wantsText ? "" : typed;
+  const prompt = mode === "style"
+    ? [
+        buildCoverPrompt(post, {
+          title: options?.title,
+          body: options?.noteBody,
+          userPrompt: imagePrompt,
+          persona: options?.persona,
+          seriesLook: true,
+        }),
+        "参考所给图片的配色、光线和整体氛围，画面内容按以上描述重新构图",
+      ].join("，")
+    : resolvePrompt(post, imagePrompt, true);
   const compressed = await compressImageFile(file, 1024, 0.85);
 
   const form = new FormData();
   form.append("image", compressed, compressed.name || "reference.jpg");
   form.append("prompt", prompt);
-  form.append("strength", "0.65");
+  form.append("mode", mode);
   if (options?.seed != null) form.append("seed", String(options.seed));
 
   const headers: HeadersInit = await withAuthHeaders();

@@ -214,6 +214,11 @@ export function CollectionPicker({
               </Button>
             </div>
           ) : null}
+          <details key={postId} className="group mt-2">
+          <summary className="cursor-pointer select-none text-xs text-[var(--ink-soft)] marker:text-[var(--ink-soft)]">
+            合集笔记（{members.length} 篇）
+            <span className="ml-1 group-open:hidden">· 点击展开</span>
+          </summary>
           <p className="mt-2 text-xs text-[var(--ink-soft)]">
             {earlierCount
               ? `按日历顺序。再生成这篇时，会接上前面 ${earlierCount} 篇。`
@@ -246,6 +251,7 @@ export function CollectionPicker({
               );
             })}
           </ol>
+          </details>
         </div>
       ) : (
         <p className="mt-3 text-xs text-[var(--ink-soft)]">

@@ -11,9 +11,9 @@ export const PERSONA_ART: Record<string, string> = {
 };
 
 export function personaArtFor(presetId?: string | null): string {
-  if (!presetId) return "/app-icon.png";
+  if (!presetId) return "/app-icon-96.png";
   const key = normalizePresetId(presetId);
-  return PERSONA_ART[key] ?? "/app-icon.png";
+  return PERSONA_ART[key] ?? "/app-icon-96.png";
 }
 
 export function PersonaStamp({
@@ -47,6 +47,7 @@ export function PersonaStamp({
       <img
         src={personaArtFor(presetId)}
         alt=""
+        decoding="async"
         className="size-full rounded-[inherit] object-cover"
       />
     </span>

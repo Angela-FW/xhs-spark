@@ -1,3 +1,4 @@
+import { aiFetch } from "@/lib/ai-fetch";
 import { withAuthHeaders } from "@/lib/auth-fetch";
 import type { CreatorPersona } from "@/lib/persona";
 import type { InsightCard } from "@/lib/store";
@@ -7,7 +8,7 @@ export async function polishInsightWithAi(
   persona?: CreatorPersona,
   pillar?: InsightCard["pillar"],
 ): Promise<string | null> {
-  const res = await fetch("/api/insight-polish", {
+  const res = await aiFetch("/api/insight-polish", {
     method: "POST",
     headers: await withAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
@@ -22,7 +23,7 @@ export async function polishInsightWithAi(
           }
         : undefined,
     }),
-  });
+  }, { promptLogin: false });
   const data = (await res.json().catch(() => null)) as {
     polished?: string;
     error?: string;

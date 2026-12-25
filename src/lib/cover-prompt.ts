@@ -41,12 +41,13 @@ export function buildCoverImagePrompt(raw: string): string {
   const wantsFace = FACE_RE.test(text);
   const bansPerson = NO_PERSON_RE.test(text);
   const seriesLook = /同一系列|沿用参考图|参考图的画风/.test(text);
+  const borrowedLook = /参考所给图片的/.test(text);
 
   return uniqueJoin([
     text,
-    illustration || seriesLook || LIVED_IN_RE.test(text) ? null : COVER_LIVED_IN_LOOK,
+    illustration || seriesLook || borrowedLook || LIVED_IN_RE.test(text) ? null : COVER_LIVED_IN_LOOK,
     "竖版 3:4",
-    illustration || seriesLook || wantsFace || bansPerson ? null : "可有手入镜, 不要正脸特写",
+    illustration || seriesLook || borrowedLook || wantsFace || bansPerson ? null : "可有手入镜, 不要正脸特写",
     seriesLook ? "保留参考图的手写标题风格，不要写乱码" : "不要文字",
     seriesLook ? null : "不要字母",
     seriesLook ? null : "不要汉字",

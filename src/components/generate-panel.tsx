@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, Copy, RefreshCw, Sparkles } from "lucide-react";
+import { Check, Copy, Eraser, Redo2, RefreshCw, Sparkles, Undo2 } from "lucide-react";
 import { useAppStore } from "@/components/app-store";
 import { CoverCanvasSpotArt, PersonaStamp } from "@/components/sketchbook-art";
 import { EditorAssistant, type AssistantHandle } from "./editor-assistant";
@@ -20,12 +20,9 @@ import {
   formatFullNote,
   type GeneratedNote,
 } from "@/lib/note-gen";
-import {
-  earlierNotesInCollection,
-  firstSeriesCoverPost,
-} from "@/lib/collection-series";
-import { coverSeriesKind } from "@/lib/restart-cover";
-import { generateNoteBodyForPost } from "@/lib/note-ai";
+import { earlierNotesInCollection } from "@/lib/collection-series";
+import { generateNoteBodyForPost, polishInsightsIntoBody } from "@/lib/note-ai";
+import { recommendInsightsForPost } from "@/lib/insights";
 import { reflectPersonaFromNotes } from "@/lib/persona-reflect";
 import {
   deleteCoverImage,
@@ -112,6 +109,9 @@ function CopyBtn({ text, label }: { text: string; label?: string }) {
   );
 }
 
+type BodyHistory = { postId: string; stack: string[]; index: number; at: number };
+const BODY_HISTORY_LIMIT = 50;
+
 export function GeneratePanel({
   postId,
   onClose,
@@ -121,7 +121,7 @@ export function GeneratePanel({
   onClose?: () => void;
   onOpenPost?: (postId: string) => void;
 }) {
-  const { state, saveDraft, publishDraft, updatePersona } = useAppStore();
+  const { state, saveDraft, publishDraft, updatePersona, markInsightsInBody } = useAppStore();
   const { requireAuth, user } = useAuth();
   const lookupId = postId ?? state.selectedPostId;
   const post =
@@ -162,6 +162,8 @@ export function GeneratePanel({
   const [, setKeysTick] = useState(0);
   const [localEnvReady, setLocalEnvReady] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [pickedInsights, setPickedInsights] = useState<string[]>([]);
+  const [bodyHistory, setBodyHistory] = useState<BodyHistory>({ postId: "", stack: [], index: -1, at: 0 });
   const [saving, setSaving] = useState(false);
   const bodyReqId = useRef(0);
   const requireAuthRef = useRef(requireAuth);
@@ -172,7 +174,6 @@ export function GeneratePanel({
   const titleIndexRef = useRef(titleIndex);
   const titleComposingRef = useRef(false);
   const saveDraftRef = useRef(saveDraft);
-  const insightsRef = useRef(state.insights);
   const personaRef = useRef(state.persona);
   const postsRef = useRef(state.posts);
   const collectionsRef = useRef(state.collections);
@@ -182,7 +183,6 @@ export function GeneratePanel({
   const editorDirtyRef = useRef(false);
   const editGenRef = useRef(0);
   const bodyTouchedRef = useRef(!!post?.draft?.userEdited);
-  const [appliedExtra, setAppliedExtra] = useState(post?.draft?.extra ?? "");
   const snapshotRef = useRef<() => OpenEditorSnapshot | null>(() => null);
   useLayoutEffect(() => {
     requireAuthRef.current = requireAuth;
@@ -192,7 +192,6 @@ export function GeneratePanel({
     postRef.current = post;
     titleIndexRef.current = titleIndex;
     saveDraftRef.current = saveDraft;
-    insightsRef.current = state.insights;
     personaRef.current = state.persona;
     postsRef.current = state.posts;
     collectionsRef.current = state.collections ?? [];
@@ -238,12 +237,6 @@ export function GeneratePanel({
     const title = keepTitles[0] ?? currentPost.titleHint;
     const generation = editGenRef.current;
     const targetPost = currentPost;
-    const insightFacts = insightsRef.current.map((i) => ({
-      id: i.id,
-      raw: i.raw,
-      polished: i.polished,
-      assignedPostIds: i.assignedPostIds,
-    }));
     const series = earlierNotesInCollection(
       targetPost,
       postsRef.current,
@@ -257,19 +250,18 @@ export function GeneratePanel({
           setNote({ ...generateNoteFromPost(currentPost, persona, ""), titles: keepTitles });
         }
         setBodyBusy(false);
-        setBodyHint("未登录，暂用本地草稿；登录后可点「生成正文」用模型重写");
+        setBodyHint("免费次数已用完，暂用本地草稿；登录后可点「生成正文」用模型重写。");
         return;
       }
       try {
         const { note: next, result } = await generateNoteBodyForPost(
           targetPost,
           persona,
-          draftExtraRef.current,
+          "",
           title,
           0,
           keepTitles,
           undefined,
-          insightFacts,
           false,
           series,
         );
@@ -282,7 +274,6 @@ export function GeneratePanel({
         setJustGenerated(true);
         if (targetPost.status !== "published") {
           bodyTouchedRef.current = false;
-          setAppliedExtra(draftExtraRef.current);
           const drafted = saveDraftRef.current(targetPost.id, {
             titles: next.titles,
             titleIndex: titleIndexRef.current,
@@ -305,6 +296,8 @@ export function GeneratePanel({
               ? `已用模型生成（第 ${result.attempts} 次成功）${followed}`
               : `已用模型生成${followed}`,
           );
+        } else if (result.loginRequired) {
+          setBodyHint(`${result.error || "免费次数已用完"} 暂用本地草稿；登录后可点「生成正文」用模型重写。`);
         } else {
           setBodyHint(
             `模型连续 ${result.attempts} 次失败，已改用本地模板${
@@ -519,6 +512,7 @@ export function GeneratePanel({
     }
     window.clearTimeout(persistTimerRef.current);
     const original = noteRef.current;
+    if (value.kind === "body") recordBody(original.body, value.body, false);
     const next = value.kind === "body" ? { ...original, body: value.body } :
       value.kind === "titles" ? { ...original, titles: value.titles } : original;
     const index = value.kind === "titles" ? value.titleIndex : titleIndexRef.current;
@@ -540,7 +534,10 @@ export function GeneratePanel({
     setNote(next);
     setTitleIndex(index);
     setCoverPrompt(prompt);
-    if (value.kind === "body") setAppliedExtra(draftExtraRef.current);
+    if (value.kind === "body" && value.insightIds?.length) {
+      markInsightsInBody(current.id, value.insightIds);
+      setPickedInsights([]);
+    }
     setBodyHint(null);
     setJustGenerated(false);
     return saved.draft;
@@ -580,6 +577,15 @@ export function GeneratePanel({
 
   const selectedTitle =
     note?.titles[titleIndex] ?? note?.titles[0] ?? post?.titleHint ?? "";
+  const history = bodyHistory.postId === post?.id ? bodyHistory : null;
+  const bodyText = note?.body ?? "";
+  const atTop = !!history && bodyText === history.stack[history.index];
+  const canUndoBody = !!history && (history.index > 0 || !atTop);
+  const canRedoBody = !!history && atTop && history.index < history.stack.length - 1;
+  const suggestedInsights =
+    post && post.status !== "published"
+      ? recommendInsightsForPost(state.insights, post, state.posts, note?.body ?? "")
+      : [];
 
   function updateTitle(index: number, value: string, composing = false) {
     const prev = noteRef.current;
@@ -592,13 +598,57 @@ export function GeneratePanel({
     schedulePersistDraft();
   }
 
-  function updateBody(value: string) {
+  /** Remember a body change so it can be undone. Typing within 0.8s collapses into one step. */
+  function recordBody(before: string, after: string, coalesce: boolean) {
+    const id = postRef.current?.id;
+    if (!id || before === after) return;
+    setBodyHistory((h) => {
+      const base = h.postId === id ? h : { postId: id, stack: [before], index: 0, at: 0 };
+      const stack = base.stack.slice(0, base.index + 1);
+      if (stack[stack.length - 1] !== before) stack.push(before);
+      const now = Date.now();
+      if (coalesce && stack.length > 1 && now - base.at < 800) stack[stack.length - 1] = after;
+      else stack.push(after);
+      const kept = stack.slice(-BODY_HISTORY_LIMIT);
+      return { postId: id, stack: kept, index: kept.length - 1, at: coalesce ? now : 0 };
+    });
+  }
+
+  function setBodyText(value: string) {
     const prev = noteRef.current;
     if (!prev) return;
     bodyTouchedRef.current = true;
     noteRef.current = { ...prev, body: value };
     setNote(noteRef.current);
     schedulePersistDraft();
+  }
+
+  function updateBody(value: string) {
+    const before = noteRef.current?.body ?? "";
+    setBodyText(value);
+    recordBody(before, value, true);
+  }
+
+  function stepBody(direction: -1 | 1) {
+    const current = noteRef.current?.body;
+    if (!post || current === undefined || !history) return;
+    let { stack, index } = history;
+    if (current !== stack[index]) {
+      // The text changed outside the history (e.g. another device). Keep it as a step.
+      stack = [...stack.slice(0, index + 1), current];
+      index = stack.length - 1;
+    }
+    const target = index + direction;
+    if (target < 0 || target >= stack.length) return;
+    setBodyHistory({ postId: post.id, stack, index: target, at: 0 });
+    setBodyText(stack[target]);
+  }
+
+  function clearBody() {
+    const current = noteRef.current?.body ?? "";
+    if (!current) return;
+    setBodyText("");
+    recordBody(current, "", false);
   }
 
   function trackSelection(el: HTMLTextAreaElement) {
@@ -615,28 +665,44 @@ export function GeneratePanel({
 
   function runGenerateCopy() {
     if (!post || !note || bodyBusy) return;
-    const extra = draftExtraRef.current.trim();
-    const preserve =
-      (bodyTouchedRef.current || Boolean(post.draft?.userEdited)) &&
-      Boolean(noteRef.current?.body?.trim()) &&
-      Boolean(extra) &&
-      extra !== appliedExtra.trim();
-    assistant.current?.suggest("body", preserve ? "把补充写进正文" : "按当前标题生成正文", async () => {
-      if (!(await requireAuth())) throw new Error("请先登录。");
+    const extra = "";
+    const preserve = false;
+    assistant.current?.suggest("body", "按当前标题生成正文", async () => {
+      if (!(await requireAuth())) throw new Error("免费次数已用完，登录后可继续生成。");
       setBodySeed(bodySeed + 1);
       const { result } = await generateNoteBodyForPost(
         post, state.persona, extra, selectedTitle, bodySeed + 1,
-        note.titles, note.body, state.insights, preserve,
+        note.titles, note.body, preserve,
         earlierNotesInCollection(post, state.posts, state.collections),
       );
-      if (result.source === "local") setBodyHint(result.error || "本次使用了本地模板。");
+      if (result.source === "local") {
+        setBodyHint(result.loginRequired
+          ? `${result.error} 这次先用了本地模板。`
+          : result.error || "本次使用了本地模板。");
+      }
       return { kind: "body", body: result.body, userEdited: preserve };
+    });
+  }
+
+  function polishPickedInsights() {
+    if (!post || !note || bodyBusy) return;
+    const chosen = suggestedInsights.filter((item) => pickedInsights.includes(item.id));
+    if (!chosen.length) return;
+    assistant.current?.suggest("body", `把选中的 ${chosen.length} 条灵感润色进正文`, async () => {
+      const body = await polishInsightsIntoBody({
+        persona: state.persona,
+        title: selectedTitle,
+        titles: note.titles,
+        body: note.body,
+        insights: chosen.map((item) => item.text),
+      });
+      return { kind: "body", body, userEdited: true, insightIds: chosen.map((item) => item.id) };
     });
   }
 
   function regenerateTitles() {
     if (!post) return;
-    assistant.current?.suggest("titles", "重新生成标题", async () => {
+    assistant.current?.suggest("titles", "换一批更具体、更想点开的标题", undefined, async () => {
       setTitleSeed(titleSeed + 1);
       const titles = generateTitleCandidates(post, state.persona, titleSeed + 1);
       return { kind: "titles", titles, titleIndex: 0 };
@@ -670,13 +736,6 @@ export function GeneratePanel({
       </div>
     );
   }
-
-  const seriesKind = coverSeriesKind(
-    post,
-    selectedTitle || post.titleHint,
-    (state.collections ?? []).find((item) => item.id === post.collectionId)?.name || "",
-    coverPrompt,
-  );
 
   return (
     <div className="space-y-4">
@@ -733,9 +792,6 @@ export function GeneratePanel({
               <h3 className="font-display mt-1 text-lg text-[var(--ink)]">
                 {selectedTitle || post.titleHint}
               </h3>
-              {post.angle ? (
-                <p className="mt-1 text-sm text-[var(--ink-soft)]">{post.angle}</p>
-              ) : null}
             </div>
             <CopyBtn text={formatFullNote(note, titleIndex)} label="复制整篇" />
           </div>
@@ -867,75 +923,110 @@ export function GeneratePanel({
             <h3 className="font-display mt-1 text-lg text-[var(--ink)]">
               {selectedTitle || post.titleHint}
             </h3>
-            <p className="mt-1 text-sm text-[var(--ink-soft)]">{post.angle}</p>
           </div>
         </div>
 
-        {post.materials.length ? (
-          <ul className="mt-3 space-y-1 text-xs text-[var(--ink-soft)]">
-            {post.materials.map((m) => (
-              <li key={m.id}>素材：{m.polished}</li>
-            ))}
-          </ul>
+        {suggestedInsights.length ? (
+          <div className="mt-4 rounded-2xl border border-[var(--line)] bg-[#fffdfb] p-3">
+            <p className="text-sm text-[var(--ink)]">推荐灵感</p>
+            <p className="mt-0.5 text-xs text-[var(--ink-soft)]">生成正文不会自动用上灵感。勾选想写进这篇的，再点按钮润色进正文。</p>
+            <ul className="mt-2 space-y-1.5">
+              {suggestedInsights.map((item) => (
+                <li key={item.id}>
+                  <label className="flex cursor-pointer gap-2 text-sm leading-6 text-[var(--ink)]">
+                    <input
+                      type="checkbox"
+                      className="mt-1.5 accent-[var(--coral)]"
+                      checked={pickedInsights.includes(item.id)}
+                      disabled={bodyBusy || busy}
+                      onChange={(e) =>
+                        setPickedInsights((prev) =>
+                          e.target.checked ? [...prev, item.id] : prev.filter((id) => id !== item.id),
+                        )
+                      }
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-2 [overflow-wrap:anywhere]">{item.text}</span>
+                      <span className="block text-xs text-[var(--ink-soft)]">{item.reason}</span>
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-2 h-9 gap-2 rounded-full border-[var(--ink)]/20 bg-white/70 px-4"
+              disabled={bodyBusy || busy || !pickedInsights.some((id) => suggestedInsights.some((item) => item.id === id))}
+              onClick={polishPickedInsights}
+            >
+              <Sparkles className="size-3.5" />
+              润色进正文
+            </Button>
+          </div>
         ) : null}
 
-        <details className="mt-4 space-y-2">
-          <summary className="cursor-pointer text-sm text-[var(--ink-soft)]">补充当下情况{draftExtra.trim() ? "（已填写）" : "（可选）"}</summary>
-          <Textarea
-            id="extra"
-            aria-label="补充当下情况"
-            value={draftExtra}
-            onChange={(e) => {
-              draftExtraRef.current = e.target.value;
-              setDraftExtra(e.target.value);
-              schedulePersistDraft();
-            }}
-            onBlur={() => persistDraft()}
-            onFocus={(e) => keepEditableInView(e.currentTarget)}
-            className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain rounded-2xl border-[var(--line)] bg-[#fffdfb] touch-manipulation"
-            placeholder="越具体越好：离职第几天、投递/已读不回、猎头、正在做的项目名和进展。写完后点下方按钮，会写进正文。"
-          />
-          <p className="text-xs text-[var(--ink-soft)]">
-            {post.draft?.userEdited
-              ? "你已经改过正文，可以直接标为已发布。若要再补一句新情况，写在上面再点按钮，原文会保留。"
-              : "填写不会自动生效，需点击「生成正文」才会进入文案。事实写得越全，正文越像你自己写的。"}
-          </p>
         <Button
           type="button"
-          className="mt-3 h-10 gap-2 rounded-full bg-[var(--coral)] px-5 text-white hover:bg-[var(--coral-deep)]"
+          className="mt-4 h-10 gap-2 rounded-full bg-[var(--coral)] px-5 text-white hover:bg-[var(--coral-deep)]"
           disabled={bodyBusy || busy}
           onClick={runGenerateCopy}
         >
           <Sparkles className="size-4" />
-          {bodyBusy
-            ? "生成中…"
-            : post.draft?.userEdited &&
-                draftExtra.trim() &&
-                draftExtra.trim() !== appliedExtra.trim()
-              ? "把补充写进正文"
-              : justGenerated
-                ? "重新生成正文"
-                : "生成正文"}
+          {bodyBusy ? "生成中…" : justGenerated ? "重新生成正文" : "生成正文"}
         </Button>
-        </details>
 
       <div className="mb-3 mt-6 flex items-center justify-between">
           <h4 className="font-display text-base text-[var(--ink)]">
             <span className="ink-underline">正文</span>
           </h4>
-          <CopyBtn text={note.body} />
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label="撤回正文"
+              disabled={!canUndoBody || bodyBusy || busy}
+              onClick={() => stepBody(-1)}
+              className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
+            >
+              <Undo2 className="size-3.5" />
+              撤回
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label="重做正文"
+              disabled={!canRedoBody || bodyBusy || busy}
+              onClick={() => stepBody(1)}
+              className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
+            >
+              <Redo2 className="size-3.5" />
+              重做
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label="清空正文"
+              disabled={!note.body || bodyBusy || busy}
+              onClick={() => clearBody()}
+              className="h-8 rounded-full border-[var(--ink)]/20 bg-white/70 px-3 text-xs"
+            >
+              <Eraser className="size-3.5" />
+              清空
+            </Button>
+            <CopyBtn text={note.body} />
+          </div>
         </div>
         {bodyHint ? (
           <p className="mb-2 text-xs text-[var(--coral)]">{bodyHint}</p>
         ) : justGenerated ? (
           <p className="mb-2 text-xs text-[var(--coral)]">
-            已按当前标题重写正文（含你的补充）
+            已按当前标题重写正文
           </p>
-        ) : (
-          <p className="mb-2 text-xs text-[var(--ink-soft)]">
-            可直接改字，也可以选中文字让 AI 改写。
-          </p>
-        )}
+        ) : null}
         {bodyBusy && !note.body ? (
           <div className="rounded-2xl border border-[var(--line)] bg-[#fffdfb] p-4 text-sm leading-7 text-[var(--ink-soft)]">
             模型正在写正文，稍等几秒…
@@ -1053,17 +1144,6 @@ export function GeneratePanel({
             className="field-sizing-fixed min-h-32 max-h-48 overflow-y-auto overscroll-contain rounded-2xl border-[var(--line)] bg-[#fffdfb] touch-manipulation"
             placeholder={coverPromptPlaceholderForPersona(state.persona)}
           />
-          <p className="text-xs text-[var(--ink-soft)]">
-            {seriesKind === "diary"
-              ? "求职日记封面固定为同一版式：淡紫底、引号、绿色数字。这里按行写的数字会盖过正文，例如「沟通：1681」「已面：20（挂9过9未知2）」。小字写成「小字改成：38岁产品经理求职日记」。"
-              : seriesKind === "restart"
-                ? "重启笔记每次都按你那张 GPT 原图来画：同一人物、姿势、配色和版式。这里只写这一篇要换的一个小物件，不要改成实拍。"
-                : firstSeriesCoverPost(post, state.posts)
-                  ? "这篇在合集里。会按本系列第一张封面来画，保持人物和版式，不用上一张生成结果接着改。"
-                  : post.collectionId
-                    ? "这篇在合集里，系列还没有封面。这一张按标题、正文和提示词来画，之后同系列会沿用它。"
-                    : "按标题、正文和这里的提示词出图。这里用来改风格或补充画面。只有写明「不要按正文/标题」时，才只按这段出图。"}
-          </p>
         </div>
 
         <Button

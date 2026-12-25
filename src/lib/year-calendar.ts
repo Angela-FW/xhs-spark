@@ -31,6 +31,8 @@ export type PostMaterial = {
   summary: string;
   polished: string;
   sourceInsightId?: string;
+  /** Set once the user chose to polish this inspiration into the body. */
+  usedInBody?: boolean;
 };
 
 /** Saved generate-panel draft, restored when reopening 生成. */
@@ -565,8 +567,6 @@ export function buildWeekPosts(options: {
   earlierPosts?: CalendarPost[];
   /** Highest 求职第N天 already written, including notes not in earlierPosts. */
   diaryFloor?: number;
-  /** Unused inspiration cards. One is consumed per note in this week. */
-  insights?: { text: string; pillar?: string }[];
   count?: number;
 }): { week: WeekPlan; posts: CalendarPost[] } {
   const ready = options.persona
@@ -604,7 +604,8 @@ export function buildWeekPosts(options: {
   if (planner && ready) {
     const origin = calendarOrigin(options.earlierPosts ?? [], weekStart);
     const history = [...(options.earlierPosts ?? [])];
-    const insightPool = options.insights ?? [];
+    for (const key of coveredThemesFromPosts(history)) usedThemes.add(key);
+    const taken = (title: string) => themeCollides(usedThemes, calendarTitle(title));
     for (let i = 0; i < postsPerWeek; i++) {
       const diaryFloor = Math.max(options.diaryFloor ?? 0, maxDiaryDay(history));
       const lane = nextLane(planner, history, {
@@ -623,7 +624,7 @@ export function buildWeekPosts(options: {
         earlier: history,
         earlierInLane,
         diaryFloor,
-        insights: insightPool,
+        taken,
       });
       const phaseFocus = ready.phases.find((item) => item.id === phase)?.focus;
       const angle = phaseFocus

@@ -5,21 +5,22 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowUp, History, ImageIcon, LoaderCircle, PenLine,
+  ArrowUp, History, ImageIcon, ImagePlus, LoaderCircle, PenLine,
   Sparkles, Type, Undo2, X,
 } from "lucide-react";
 import { useAuth } from "./auth-provider";
 import { AssistantSpotArt } from "./sketchbook-art";
 import { Button } from "./ui/button";
+import { aiFetch } from "@/lib/ai-fetch";
 import { withAuthHeaders } from "@/lib/auth-fetch";
 import { earlierNotesInCollection } from "@/lib/collection-series";
+import { compressImageFile } from "@/lib/cover-image";
 import { readCoverBlob } from "@/lib/cover-persist";
 import { coverMethod, renderEditorCover } from "@/lib/editor-cover";
 import {
-  editorHistory, HISTORY_LIMIT, inferTarget, replaceRange, targets,
+  editorHistory, explicitTarget, HISTORY_LIMIT, inferTarget, replaceRange, targets,
   type EditTarget, type EditValue, type Revision, type TextRange,
 } from "@/lib/editor-assistant";
-import { materialsForPrompt } from "@/lib/note-ai";
 import { userPersonaPrompt } from "@/lib/persona-brief";
 import type { AppState } from "@/lib/store";
 import type { CalendarPost, PostDraft } from "@/lib/year-calendar";
@@ -34,10 +35,28 @@ type Preview = {
 };
 
 type Turn = { request: string; answer: string };
-type CoverRequest = { base: string; instruction: string; prompt: string; reference?: Blob };
+type RefMode = "keep" | "style";
+type Upload = { blob: Blob; url: string; mode: RefMode };
+type CoverRequest = {
+  base: string; instruction: string; prompt: string; reference?: Blob; referenceMode?: RefMode;
+};
+const UPLOAD_LABEL = "参考上传的图片生成封面";
+const IMAGE_TYPE = /^image\/(jpeg|png|webp)$/;
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+function imageFromClipboard(data: DataTransfer | null): File | undefined {
+  if (!data) return undefined;
+  const direct = Array.from(data.files).find((file) => file.type.startsWith("image/"));
+  if (direct) return direct;
+  const item = Array.from(data.items).find((i) => i.kind === "file" && i.type.startsWith("image/"));
+  return item?.getAsFile() ?? undefined;
+}
 export type AssistantHandle = {
   select: (range: TextRange | null) => void;
-  suggest: (kind: EditTarget, instruction: string, generate?: () => Promise<EditValue>) => void;
+  suggest: (
+    kind: EditTarget, instruction: string,
+    generate?: () => Promise<EditValue>, fallback?: () => Promise<EditValue>,
+  ) => void;
 };
 
 type Props = {
@@ -73,7 +92,7 @@ function fieldKey(draft: PostDraft, kind: EditTarget) {
 export function EditorAssistant({
   ref, post, state, draft, coverUrl, coverReady, canGenerate, configure, disabled, onApply,
 }: Props) {
-  const { user, requireAuth } = useAuth();
+  const { user } = useAuth();
   const key = JSON.stringify([user?.id ?? null, state.activeWorkspaceId, post.id]);
   const title = draft.titles[draft.titleIndex] || post.titleHint;
   const base = JSON.stringify([key, draft.body, draft.titles, draft.titleIndex, draft.extra?.trim(),
@@ -87,6 +106,13 @@ export function EditorAssistant({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [confirmation, setConfirmation] = useState<CoverRequest | null>(null);
+  const [upload, setUpload] = useState<Upload | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const uploadUrl = upload?.url;
+  useEffect(() => () => {
+    if (uploadUrl) URL.revokeObjectURL(uploadUrl);
+  }, [uploadUrl]);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [versions, setVersions] = useState<Revision[] | null>(null);
@@ -100,7 +126,8 @@ export function EditorAssistant({
   const busy = !!pending || disabled;
   const stale = !!preview && preview.base !== base;
   const canUndo = undo && undo.after === fieldKey(draft, undo.previous.kind);
-  const inferred = preview?.value.kind ?? (range ? "body" : target ?? inferTarget(input, lastTarget));
+  const inferred: EditTarget = upload ? "cover" : range ? "body"
+    : target ?? explicitTarget(input) ?? preview?.value.kind ?? inferTarget(input, lastTarget);
 
   useLayoutEffect(() => {
     current.current = base;
@@ -138,7 +165,7 @@ export function EditorAssistant({
         setVersions(null);
       }
     },
-    suggest(kind, instruction, generate) {
+    suggest(kind, instruction, generate, fallback) {
       reveal();
       if (preview || confirmation || busy) {
         setError("请先处理当前建议，再开始下一次生成。");
@@ -146,12 +173,38 @@ export function EditorAssistant({
       }
       setVersions(null);
       setSelection(null);
-      void send(kind, instruction, generate, true);
+      void send(kind, instruction, generate, true, fallback);
     },
   }));
 
   function addTurn(userText: string, answer: string) {
     setTurns((prev) => [...prev.slice(-19), { request: userText, answer }]);
+  }
+
+  async function addImage(file: File | undefined) {
+    if (!file) return;
+    if (!IMAGE_TYPE.test(file.type)) {
+      setError("只支持 jpg、png、webp 图片。");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError("图片超过 15MB，请换一张小一点的。");
+      return;
+    }
+    if (busy || confirmation || (preview && preview.value.kind !== "cover")) {
+      setError("请先处理当前建议，再上传图片。");
+      return;
+    }
+    try {
+      const compressed = await compressImageFile(file, 1024, 0.85);
+      setUpload((prev) => ({ blob: compressed, url: URL.createObjectURL(compressed), mode: prev?.mode ?? "keep" }));
+      setError("");
+      setTarget("cover");
+      setSelection(null);
+      composer.current?.focus();
+    } catch {
+      setError("这张图片读取失败，请换一张。");
+    }
   }
 
   function checkBase(expected: string) {
@@ -182,23 +235,26 @@ export function EditorAssistant({
 
   async function generateImage(job: CoverRequest, signal: AbortSignal) {
     checkBase(job.base);
-    if (!(await requireAuth())) return;
     signal.throwIfAborted();
     checkBase(job.base);
     const image = await renderEditorCover({
       post, state, title, body: draft.body, extra: draft.extra ?? "",
-      prompt: job.prompt, reference: job.reference, signal,
+      prompt: job.prompt, reference: job.reference, referenceMode: job.referenceMode, signal,
     });
     signal.throwIfAborted();
     checkBase(job.base);
     setPreview({ base, label: job.instruction, value: { kind: "cover", image, prompt: job.prompt } });
     setConfirmation(null);
+    setUpload(null);
     addTurn(job.instruction, "封面已生成，采用后才会替换。");
     setInput("");
     setTarget(null);
   }
 
-  async function send(kind: EditTarget, instruction: string, generate?: () => Promise<EditValue>, manual = false) {
+  async function send(
+    kind: EditTarget, instruction: string, generate?: () => Promise<EditValue>,
+    manual = false, fallback?: () => Promise<EditValue>,
+  ) {
     if (!instruction || busy) return;
     if (kind === "cover" && !coverReady) {
       setError("原封面还未载入，请稍后再试。");
@@ -211,13 +267,18 @@ export function EditorAssistant({
       if (kind === "cover") {
         const last = prior?.value.kind === "cover" ? prior.value : null;
         const previous = last?.prompt ?? draft.coverPrompt;
-        const prompt = manual ? draft.coverPrompt ?? "" :
+        const uploaded = manual ? null : upload;
+        const typed = instruction === UPLOAD_LABEL ? "" : instruction;
+        const prompt = manual ? draft.coverPrompt ?? "" : uploaded ? typed :
           [previous, instruction].filter(Boolean).join("\n").slice(-1600);
         const method = coverMethod(post, state, title, prompt);
-        const remote = method !== "diary" && method !== "typography";
-        const reference = remote && !manual && !/重新画|从头|全新|不要参考/.test(instruction)
-          ? last?.image ?? (coverUrl ? await readCoverBlob(coverUrl) : undefined) : undefined;
-        const job = { base, instruction, prompt, reference };
+        const remote = !!uploaded || (method !== "diary" && method !== "typography");
+        const reference = uploaded ? uploaded.blob
+          : remote && !manual && !/重新画|从头|全新|不要参考/.test(instruction)
+            ? last?.image ?? (coverUrl ? await readCoverBlob(coverUrl) : undefined) : undefined;
+        const job: CoverRequest = {
+          base, instruction, prompt, reference, referenceMode: uploaded?.mode,
+        };
         if (remote) {
           setConfirmation(job);
           return;
@@ -230,34 +291,37 @@ export function EditorAssistant({
       if (generate) {
         value = await generate();
       } else {
-        if (!(await requireAuth())) return;
         signal.throwIfAborted();
         const series = earlierNotesInCollection(post, state.posts, state.collections);
         const context = [
           userPersonaPrompt(state.persona).slice(0, 1200), post.angle,
-          draft.extra, ...materialsForPrompt(post, state.insights),
-          series && JSON.stringify(series),
+          draft.extra, series && JSON.stringify(series),
         ].filter(Boolean).join("\n");
         const candidate = prior?.value.kind === "titles"
           ? prior.value.titles.join("\n") : prior?.replacement;
-        const res = await fetch("/api/editor-assist", {
-          method: "POST", signal,
-          headers: await withAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            kind, title, context, instruction, candidate, body: draft.body,
-            selection: selected && draft.body.slice(selected.start, selected.end),
-            dialogue: turns.slice(-6).map((t) => `用户：${t.request}\n助手：${t.answer.slice(0, 300)}`).join("\n"),
-          }),
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data) throw new Error(data?.error || "助手暂时不可用，请重试。");
-        if (kind === "titles") {
-          if (!data.titles?.length) throw new Error("没有生成可用的标题。");
-          value = { kind, titles: data.titles, titleIndex: 0 };
-        } else {
-          if (!data.text?.trim()) throw new Error("没有生成可用的正文。");
-          replacement = String(data.text);
-          value = { kind, body: replaceRange(draft.body, selected, replacement), userEdited: true };
+        try {
+          const res = await aiFetch("/api/editor-assist", {
+            method: "POST", signal,
+            headers: await withAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              kind, title, titles: draft.titles, context, instruction, candidate, body: draft.body,
+              selection: selected && draft.body.slice(selected.start, selected.end),
+              dialogue: turns.slice(-6).map((t) => `用户：${t.request}\n助手：${t.answer.slice(0, 300)}`).join("\n"),
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data) throw new Error(data?.error || "助手暂时不可用，请重试。");
+          if (kind === "titles") {
+            if (!data.titles?.length) throw new Error("没有生成可用的标题。");
+            value = { kind, titles: data.titles, titleIndex: 0 };
+          } else {
+            if (!data.text?.trim()) throw new Error("没有生成可用的正文。");
+            replacement = String(data.text);
+            value = { kind, body: replaceRange(draft.body, selected, replacement), userEdited: true };
+          }
+        } catch (err) {
+          if (!fallback || signal.aborted) throw err;
+          value = await fallback();
         }
       }
       signal.throwIfAborted();
@@ -314,7 +378,21 @@ export function EditorAssistant({
   const primary = "h-9 rounded-full bg-[var(--coral)] px-4 text-white hover:bg-[var(--coral-deep)]";
   const secondary = "h-9 rounded-full border-[var(--ink)]/20 bg-white/70 px-4";
   const layout = (
-    <div ref={panel} className="paper-sheet flex h-full min-w-0 flex-col overflow-hidden rounded-t-2xl text-sm lg:rounded-2xl">
+    <div ref={panel} className={`paper-sheet flex h-full min-w-0 flex-col overflow-hidden rounded-t-2xl text-sm lg:rounded-2xl ${dragging ? "ring-2 ring-[var(--coral)]" : ""}`}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(false);
+        void addImage(Array.from(e.dataTransfer.files).find((file) => file.type.startsWith("image/")));
+      }}>
       <div className="flex items-center gap-2 border-b border-[var(--line)] px-5 py-4">
         <h3 className="font-display mr-auto text-base text-[var(--ink)]">{versions ? "历史版本" : "AI 编辑助手"}</h3>
         {canUndo && !versions && !preview && !confirmation && (
@@ -406,7 +484,11 @@ export function EditorAssistant({
                 )}
               </div>
             )}
-            {confirmation && <p>{confirmation.reference ? "将参考当前图片重新绘制，其他细节也可能变化。" : "将用硅基流动生成新封面。"}这会消耗你的生图额度。</p>}
+            {confirmation && <p>{
+              confirmation.referenceMode === "style" ? "将参考你上传图片的配色和氛围，按文字描述重新画一张。"
+                : confirmation.referenceMode ? "将在你上传的图片基础上重新绘制，人物和构图尽量保留。"
+                : confirmation.reference ? "将参考当前图片重新绘制，其他细节也可能变化。" : "将用硅基流动生成新封面。"
+            }这会消耗你的生图额度。</p>}
           </>
         )}
         {pending && <p role="status" className="flex items-center gap-2"><LoaderCircle className="size-4 animate-spin" />{pending}</p>}
@@ -437,17 +519,40 @@ export function EditorAssistant({
       {!versions && !confirmation && !preview?.restore && (
         <form className="border-t border-[var(--line)] px-5 py-3" onSubmit={(e) => {
           e.preventDefault();
-          void send(inferred, input.trim());
+          void send(inferred, input.trim() || (upload ? UPLOAD_LABEL : ""));
         }}>
           {range && <div className="mb-2 flex items-center gap-2 text-[var(--ink-soft)]">
             <span className="flex-1 truncate">选区：{draft.body.slice(range.start, range.end)}</span>
             {!preview && <Button size="icon-xs" variant="ghost" type="button" aria-label="取消选区" onClick={() => setSelection(null)}><X /></Button>}
           </div>}
           <div className="rounded-2xl border border-[var(--line)] bg-[#fffdfb] p-2 focus-within:border-[var(--coral)]">
+            {upload && (
+              <div className="mb-1 flex items-center gap-3 px-1 pt-1">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={upload.url} alt="参考图" className="h-16 w-12 shrink-0 rounded-lg border border-[var(--line)] object-cover" />
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  {([["keep", "保持原图"], ["style", "参考风格"]] as const).map(([mode, label]) => (
+                    <button key={mode} type="button" className="dialog-tab pb-0.5" aria-pressed={upload.mode === mode}
+                      disabled={busy} onClick={() => setUpload({ ...upload, mode })}>{label}</button>
+                  ))}
+                  <span className="w-full text-[var(--ink-soft)]">
+                    {upload.mode === "keep" ? "人物和构图尽量不变，只按你的话调整" : "借用配色和氛围，画面按文字重新画"}
+                  </span>
+                </div>
+                <Button size="icon-xs" variant="ghost" type="button" aria-label="移除参考图" disabled={busy}
+                  onClick={() => setUpload(null)}><X /></Button>
+              </div>
+            )}
             <textarea ref={composer} rows={2} aria-label="给助手的要求" value={input} maxLength={1500} disabled={!!pending}
               className="w-full resize-none px-1 py-1 leading-6 outline-none"
-              placeholder={preview ? "继续调整这版建议…" : range ? "想怎么改这段？" : "告诉我想写什么，或怎么改…"}
+              placeholder={upload ? "想怎么画？可以留空（也可以直接粘贴图片）" : preview ? "继续调整这版建议…" : range ? "想怎么改这段？" : "告诉我想写什么，或怎么改…可粘贴图片作参考"}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={(e) => {
+                const file = imageFromClipboard(e.clipboardData);
+                if (!file) return;
+                e.preventDefault();
+                void addImage(file);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !mobile && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -457,11 +562,20 @@ export function EditorAssistant({
             <div className="flex items-center gap-4 px-1">
               {(["body", "titles", "cover"] as const).map((k) => (
                 <button key={k} type="button" className="dialog-tab pb-1.5 disabled:opacity-45"
-                  aria-pressed={inferred === k} disabled={busy || !!preview || (!!range && k !== "body")}
+                  aria-pressed={inferred === k} disabled={busy || !!preview || (!!range && k !== "body") || (!!upload && k !== "cover")}
                   onClick={() => setTarget(target === k ? null : k)}>{targets[k]}</button>
               ))}
-              <Button type="submit" className="ml-auto rounded-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]" size="icon" aria-label="发送"
-                disabled={!input.trim() || busy || stale}><ArrowUp /></Button>
+              <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  void addImage(file);
+                }} />
+              <Button type="button" variant="ghost" size="icon-sm" className="ml-auto rounded-full" aria-label="上传参考图"
+                title="上传参考图（也可直接粘贴或拖入）" disabled={busy || !!pending}
+                onClick={() => fileInput.current?.click()}><ImagePlus /></Button>
+              <Button type="submit" className="rounded-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)]" size="icon" aria-label="发送"
+                disabled={(!input.trim() && !upload) || busy || stale}><ArrowUp /></Button>
             </div>
           </div>
         </form>

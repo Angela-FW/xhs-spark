@@ -1,7 +1,6 @@
 import { isDiarySeriesPost } from "./collection-series";
 import { diaryDayInText, diaryTitle, maxDiaryDay, overallUpdateDays, updateSpacing } from "./persona-planners";
 import { phraseWithin, repairQuotedCuts } from "./phrase";
-import { openDirectionInsights } from "./insights";
 import {
   postDraftHasUserInputs,
   type CalendarPost,
@@ -1086,7 +1085,6 @@ export function rebuildCalendarFromPersona(
     usedThemes,
     earlierPosts: locked,
     diaryFloor: maxDiaryDay(locked),
-    insights: openDirectionInsights(state.insights, locked),
   });
 
   const posts = [...locked, ...built.posts].sort(
@@ -1132,6 +1130,14 @@ export function rebuildCalendarFromPersona(
 }
 
 /** Planned notes follow this persona's own columns. Drafts stay. */
+/** A planner placeholder rather than a real title: a bare diary day or a one-word subtitle. */
+function weakTopicTitle(title: string): boolean {
+  const compact = title.replace(/\s/g, "");
+  if (/^求职第\d+天$/.test(compact)) return true;
+  const sub = compact.split(/[｜|]/)[1];
+  return sub !== undefined && Array.from(sub).length < 4;
+}
+
 export function rewriteCollidingPlannedPosts(state: AppState): AppState {
   const persona = ensurePersonaTopicSeeds(state.persona);
   const ordered = [...state.posts].sort(
@@ -1139,7 +1145,6 @@ export function rewriteCollidingPlannedPosts(state: AppState): AppState {
   );
   const history: CalendarPost[] = [];
   const replacements = new Map<string, CalendarPost>();
-  const insightPool = openDirectionInsights(state.insights, ordered);
 
   for (const post of ordered) {
     const locked =
@@ -1154,11 +1159,21 @@ export function rewriteCollidingPlannedPosts(state: AppState): AppState {
       persona,
       earlierPosts: history,
       diaryFloor: maxDiaryDay(history),
-      insights: insightPool,
       count: 1,
     });
     const fresh = built.posts[0];
     if (!fresh) {
+      history.push(post);
+      continue;
+    }
+    // Keep a planned title (often model-written) unless it is broken, repeats an earlier theme,
+    // or no longer fits this slot's column or diary day.
+    const keep =
+      fresh.lane === post.lane &&
+      diaryDayInText(fresh.titleHint) === diaryDayInText(post.titleHint) &&
+      !weakTopicTitle(post.titleHint) &&
+      !themeCollides(coveredThemesFromPosts(history), post.titleHint);
+    if (keep) {
       history.push(post);
       continue;
     }
@@ -1250,7 +1265,6 @@ function appendSpacedPosts(
       usedThemes,
       earlierPosts: history,
       diaryFloor: maxDiaryDay(history),
-      insights: openDirectionInsights(state.insights, history),
     });
     const fresh = built.posts[0];
     if (!fresh) break;
@@ -1323,7 +1337,6 @@ export function appendNextCalendarWeek(state: AppState): AppState {
     usedThemes,
     earlierPosts: state.posts,
     diaryFloor: maxDiaryDay(state.posts),
-    insights: openDirectionInsights(state.insights, state.posts),
   });
 
   const posts = [...state.posts, ...built.posts].sort(
@@ -2122,6 +2135,41 @@ export function attachMaterial(
     };
   }
   return next;
+}
+
+/** Record inspirations the user polished into this note's body, attaching any that were still in the inbox. */
+export function markInsightsUsed(
+  state: AppState,
+  postId: string,
+  insightIds: string[],
+  newMaterialId: () => string,
+): AppState {
+  const post = state.posts.find((p) => p.id === postId);
+  if (!post || !insightIds.length) return state;
+  const wanted = new Set(insightIds);
+  const materials = post.materials.map((m) =>
+    m.sourceInsightId && wanted.has(m.sourceInsightId) ? { ...m, usedInBody: true } : m,
+  );
+  const attached = new Set(materials.map((m) => m.sourceInsightId).filter(Boolean));
+  for (const insight of state.insights) {
+    if (!wanted.has(insight.id) || attached.has(insight.id)) continue;
+    materials.push({
+      id: newMaterialId(),
+      summary: insight.summary,
+      polished: insight.polished,
+      sourceInsightId: insight.id,
+      usedInBody: true,
+    });
+  }
+  const next = updatePost(state, postId, { materials });
+  return {
+    ...next,
+    insights: next.insights.map((i) =>
+      wanted.has(i.id) && !i.assignedPostIds.includes(postId)
+        ? { ...i, assignedPostIds: [...i.assignedPostIds, postId] }
+        : i,
+    ),
+  };
 }
 
 export function postsByWeek(state: AppState): Map<number, CalendarPost[]> {

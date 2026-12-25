@@ -1,13 +1,25 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Settings } from "lucide-react";
 import { AppStoreProvider, useAppStore } from "@/components/app-store";
 import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { CalendarBoard } from "@/components/calendar-board";
-import { InsightInbox } from "@/components/insight-inbox";
-import { GeneratePanel } from "@/components/generate-panel";
-import { PersonaPanel } from "@/components/persona-panel";
+
+// The editor, assistant, persona form and inbox are not needed for first paint.
+const InsightInbox = dynamic(
+  () => import("@/components/insight-inbox").then((m) => m.InsightInbox),
+  { ssr: false },
+);
+const GeneratePanel = dynamic(
+  () => import("@/components/generate-panel").then((m) => m.GeneratePanel),
+  { ssr: false },
+);
+const PersonaPanel = dynamic(
+  () => import("@/components/persona-panel").then((m) => m.PersonaPanel),
+  { ssr: false },
+);
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -258,9 +270,15 @@ function CloudSyncBridge({
     async function syncFromCloud(opts?: { quiet?: boolean }) {
       const runId = ++syncRun.current;
       pulling.current = true;
+      // Show the saved notes after 4s instead of blocking on a slow network.
+      // Pushes stay off (cloudReady) until the pull finishes, so nothing is overwritten.
+      let softRelease = 0;
       if (!opts?.quiet) {
         onGateReady(false);
         setCloudReady(false);
+        softRelease = window.setTimeout(() => {
+          if (!cancelled && syncRun.current === runId) onGateReady(true);
+        }, 4000);
       }
       try {
         const remote = await fetchCloudStateWithRetry(userId, tokenRef.current);
@@ -344,6 +362,7 @@ function CloudSyncBridge({
       } catch (err) {
         console.error("cloud pull failed", err);
       } finally {
+        window.clearTimeout(softRelease);
         if (syncRun.current === runId) {
           pulling.current = false;
           if (!cancelled) {
@@ -383,8 +402,11 @@ function CloudSyncBridge({
     window.addEventListener("focus", pullQuiet);
     window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVis);
-    const poll = window.setInterval(pullQuiet, 15_000);
-    const unsubscribe = subscribePlannerState(userId, pullQuiet);
+    const poll = window.setInterval(pullQuiet, 60_000);
+    const unsubscribe = subscribePlannerState(userId, pullQuiet, {
+      getToken: () => tokenRef.current ?? undefined,
+      knownAt: () => lastPushedAt.current,
+    });
 
     return () => {
       cancelled = true;
@@ -470,9 +492,7 @@ function PlannerInner() {
     label: string;
   } | null>(null);
   const bootReady = storeReady && authReady && cloudGateReady;
-  const needsOnboarding =
-    bootReady &&
-    (authEnabled ? !user || !state.activeWorkspaceId : !state.activeWorkspaceId);
+  const needsOnboarding = bootReady && !state.activeWorkspaceId;
 
   async function onSignOut() {
     await flushPlannerCloud();
@@ -509,10 +529,6 @@ function PlannerInner() {
 
   async function onPickLaunch(preset: (typeof LAUNCH_PRESETS)[number]) {
     if (launching) return;
-    if (authEnabled && !user) {
-      openAuth("login");
-      return;
-    }
     setLaunching({ id: preset.id, label: preset.label });
     const reduceMotion =
       typeof window !== "undefined" &&
@@ -542,10 +558,11 @@ function PlannerInner() {
           <div className="flex items-center justify-between gap-4">
             <div className="flex min-w-0 items-center gap-2.5">
               <img
-                src="/app-icon.png"
+                src="/app-icon-96.png"
                 alt=""
                 width={44}
                 height={44}
+                decoding="async"
                 className="size-11 shrink-0 object-contain"
               />
               <div className="min-w-0">
@@ -681,6 +698,8 @@ function PlannerInner() {
                       <img
                         src={PERSONA_ART[p.id]}
                         alt=""
+                        loading="lazy"
+                        decoding="async"
                         className="persona-art"
                       />
                     ) : null}
