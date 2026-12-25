@@ -1,8 +1,9 @@
-export type EditTarget = "body" | "titles" | "cover";
+export type EditTarget = "body" | "titles" | "tags" | "cover";
 export type TextRange = { start: number; end: number };
 export type EditValue =
-  | { kind: "body"; body: string; userEdited: boolean; insightIds?: string[] }
+  | { kind: "body"; body: string; userEdited: boolean; insightIds?: string[]; tags?: string[] }
   | { kind: "titles"; titles: string[]; titleIndex: number }
+  | { kind: "tags"; tags: string[] }
   | { kind: "cover"; image: Blob | null; prompt: string };
 
 export type Revision = {
@@ -11,15 +12,16 @@ export type Revision = {
   value: EditValue;
 };
 
-export const targets = { body: "正文", titles: "标题", cover: "封面" };
+export const targets = { body: "正文", titles: "标题", tags: "标签", cover: "封面" };
 
 /** The field the request names, or null when it doesn't name one. */
 export function explicitTarget(input: string): EditTarget | null {
-  const action = input.match(/(?:生成|写|改|换|调整|优化|润色|做|给我|出|设计|画)(?:一下|一个|几个|一张|一组|一篇|\d+个|新的|个|下|一|新|的|这篇|这张|\s)*(标题|正文|封面|图片|配图)/);
-  const field = action?.[1] ?? input.match(/封面|图片|配图|标题|正文/)?.[0];
+  const action = input.match(/(?:生成|写|改|换|调整|优化|润色|做|给我|出|设计|画)(?:一下|一个|几个|一张|一组|一篇|\d+个|新的|个|下|一|新|的|这篇|这张|\s)*(标题|正文|话题标签|标签|话题|封面|图片|配图)/);
+  const field = action?.[1] ?? input.match(/封面|图片|配图|话题标签|标签|话题|标题|正文/)?.[0];
   if (!field) return null;
   if (field === "标题") return "titles";
   if (field === "正文") return "body";
+  if (field === "标签" || field === "话题" || field === "话题标签") return "tags";
   return "cover";
 }
 

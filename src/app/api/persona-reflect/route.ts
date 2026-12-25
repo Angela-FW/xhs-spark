@@ -68,18 +68,12 @@ export async function POST(req: Request) {
     .map((item) => String(item).trim())
     .filter(Boolean)
     .slice(0, 8);
-  const tags = (persona.noteTags || [])
-    .map((item) => String(item).trim())
-    .filter(Boolean)
-    .slice(0, 12);
-
   const system = [
     "你根据已发布笔记，把真实调性和题材写回人设。只输出 JSON，不要 markdown。",
-    '{"voice":"...","trustAnchors":["..."],"noteTags":["#..."]}',
+    '{"voice":"...","trustAnchors":["..."]}',
     "voice：80～160 字，保留用户原来写明的边界（不要编、不要鸡汤、不要某类话题），再补上这些笔记里稳定的口气。",
     "trustAnchors：保留原有锚点，并加上笔记里反复出现的具体内容，每条不超过 20 字，最多 8 条。",
-    "noteTags：保留原标签，可补充笔记里稳定的话题，最多 12 个，带 #。",
-    "不要改名字、年龄、性别。不要把单篇里的偶然句子写成新的人设边界。",
+    "不要改名字、年龄、性别，也不要输出话题标签。不要把单篇里的偶然句子写成新的人设边界。",
   ].join("\n");
 
   const user = [
@@ -88,7 +82,6 @@ export async function POST(req: Request) {
     persona.audience ? `读者：${persona.audience}` : "",
     persona.voice ? `当前语气与边界：${String(persona.voice).slice(0, 200)}` : "",
     anchors.length ? `当前信任锚点：\n${anchors.join("\n")}` : "当前信任锚点：无",
-    tags.length ? `当前标签：${tags.join(" ")}` : "当前标签：无",
     "已发布笔记：",
     ...notes.map((note, index) => {
       const lines = [`${index + 1}. 《${note.title}》`];
@@ -109,19 +102,15 @@ export async function POST(req: Request) {
     const parsed = extractJsonObject(text) as {
       voice?: unknown;
       trustAnchors?: unknown;
-      noteTags?: unknown;
     };
     const voice = String(parsed.voice || "").trim().slice(0, 200);
     const trustAnchors = Array.isArray(parsed.trustAnchors)
       ? parsed.trustAnchors.map((item) => String(item).trim()).filter(Boolean).slice(0, 8)
       : [];
-    const noteTags = Array.isArray(parsed.noteTags)
-      ? parsed.noteTags.map((item) => String(item).trim()).filter(Boolean).slice(0, 12)
-      : [];
-    if (!voice && !trustAnchors.length && !noteTags.length) {
+    if (!voice && !trustAnchors.length) {
       return NextResponse.json({ error: "模型没有写回人设" }, { status: 502 });
     }
-    return NextResponse.json({ voice, trustAnchors, noteTags });
+    return NextResponse.json({ voice, trustAnchors });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "人设回写失败";
     return NextResponse.json({ error: msg }, { status: 502 });

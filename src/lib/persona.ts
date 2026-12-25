@@ -1,3 +1,5 @@
+import { sanitizePersonaTags } from "./note-tags";
+
 /** @deprecated Prefer defaultCalendarStart() — kept for import compatibility. */
 export const CALENDAR_START = "2026-09-09";
 
@@ -1140,7 +1142,7 @@ export const PERSONA_PRESETS: {
         life: [],
       },
       phases: LAUNCH_PHASES.map((p) => ({ ...p })),
-      noteTags: ["#家居", "#收纳", "#租房改造", "#小户型", "#真实分享"],
+      noteTags: ["#家居", "#租房改造", "#小户型收纳"],
       contentMix: "life",
     },
   },
@@ -1172,7 +1174,7 @@ export const PERSONA_PRESETS: {
         life: [],
       },
       phases: LAUNCH_PHASES.map((p) => ({ ...p })),
-      noteTags: ["#美妆", "#日常妆", "#空瓶分享", "#化妆教程", "#真实分享"],
+      noteTags: ["#美妆", "#日常妆", "#空瓶记"],
       contentMix: "life",
     },
   },
@@ -1204,7 +1206,7 @@ export const PERSONA_PRESETS: {
         life: [],
       },
       phases: LAUNCH_PHASES.map((p) => ({ ...p })),
-      noteTags: ["#汽车", "#用车心得", "#新手司机", "#真实分享"],
+      noteTags: ["#汽车", "#用车日常", "#新手司机"],
       contentMix: "life",
     },
   },
@@ -1225,15 +1227,7 @@ export const PERSONA_PRESETS: {
       trustAnchors: [...JOB_TRUST],
       topicSeeds: cloneSeeds(JOB_SEEDS),
       phases: JOB_PHASES.map((p) => ({ ...p })),
-      noteTags: [
-        "#离职",
-        "#求职",
-        "#离职重启",
-        "#真实分享",
-        "#职场",
-        "#简历",
-        "#面试",
-      ],
+      noteTags: ["#求职", "#离职", "#30岁求职"],
       contentMix: "job",
     },
   },
@@ -1253,7 +1247,7 @@ export const PERSONA_PRESETS: {
       trustAnchors: [...CAREER_TRUST],
       topicSeeds: cloneSeeds(CAREER_SEEDS),
       phases: CAREER_PHASES.map((p) => ({ ...p })),
-      noteTags: ["#职场日常", "#工作方法", "#真实分享", "#生活与工作"],
+      noteTags: ["#职场日常", "#工作方法", "#打工人"],
       contentMix: "career",
     },
   },
@@ -1273,7 +1267,7 @@ export const PERSONA_PRESETS: {
       trustAnchors: [...LIFE_TRUST],
       topicSeeds: cloneSeeds(LIFE_SEEDS),
       phases: LAUNCH_PHASES.map((p) => ({ ...p })),
-      noteTags: ["#生活记录", "#日常", "#真实分享", "#慢慢生活"],
+      noteTags: ["#生活记录", "#独居日常", "#慢生活"],
       contentMix: "life",
     },
   },
@@ -1301,7 +1295,7 @@ export const PERSONA_PRESETS: {
         life: [],
       },
       phases: LAUNCH_PHASES.map((p) => ({ ...p })),
-      noteTags: ["#真实分享", "#创作日常"],
+      noteTags: [],
       contentMix: "life",
     },
   },
@@ -1368,10 +1362,16 @@ export function normalizePersona(
       Array.isArray(raw.trustAnchors) && raw.trustAnchors.length
         ? raw.trustAnchors.map(String)
         : fromPreset.trustAnchors,
-    noteTags:
-      Array.isArray(raw.noteTags) && raw.noteTags.length
-        ? raw.noteTags.map(String)
-        : fromPreset.noteTags,
+    noteTags: (() => {
+      if (!Array.isArray(raw.noteTags) || !raw.noteTags.length) {
+        return fromPreset.noteTags;
+      }
+      const cleaned = sanitizePersonaTags(raw.noteTags.map(String), {
+        allowVague: false,
+        max: 6,
+      });
+      return cleaned.length ? cleaned : fromPreset.noteTags;
+    })(),
     phases:
       Array.isArray(raw.phases) && raw.phases.length
         ? raw.phases
@@ -1447,11 +1447,10 @@ export function applyEditableFields(
     .split(/\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const noteTags = fields.noteTagsText
-    .split(/[\s,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((t) => (t.startsWith("#") ? t : `#${t}`));
+  const noteTags = sanitizePersonaTags(
+    fields.noteTagsText.split(/[\s,，、]+/),
+    { allowVague: true, max: 6 },
+  );
   const next: CreatorPersona = {
     ...clonePersona(persona),
     name: fields.name.trim() || persona.name,
@@ -1482,10 +1481,10 @@ function mergeUniqueLines(existing: string[], incoming: string[], max: number): 
   return out;
 }
 
-/** Fold published tone and topics back into voice, anchors, and tags. */
+/** Fold published tone and topics back into voice and anchors (never auto-bloat noteTags). */
 export function mergePersonaFromPublished(
   persona: CreatorPersona,
-  learned: { voice?: string; trustAnchors?: string[]; noteTags?: string[] },
+  learned: { voice?: string; trustAnchors?: string[] },
 ): CreatorPersona {
   const voice = (learned.voice || "").trim().slice(0, 200);
   const trustAnchors = mergeUniqueLines(
@@ -1493,19 +1492,10 @@ export function mergePersonaFromPublished(
     learned.trustAnchors || [],
     8,
   );
-  const noteTags = mergeUniqueLines(
-    persona.noteTags,
-    (learned.noteTags || []).map((tag) => {
-      const text = tag.trim();
-      return text.startsWith("#") ? text : `#${text}`;
-    }),
-    12,
-  );
   return ensurePersonaTopicSeeds({
     ...clonePersona(persona),
     voice: voice || persona.voice,
     trustAnchors: trustAnchors.length ? trustAnchors : persona.trustAnchors,
-    noteTags: noteTags.length ? noteTags : persona.noteTags,
   });
 }
 

@@ -86,6 +86,7 @@ function CoverPreview({ image }: { image: Blob }) {
 function fieldKey(draft: PostDraft, kind: EditTarget) {
   if (kind === "body") return draft.body;
   if (kind === "titles") return JSON.stringify([draft.titles, draft.titleIndex]);
+  if (kind === "tags") return JSON.stringify(draft.tags);
   return JSON.stringify([draft.coverUpdatedAt, draft.coverPrompt?.trim() ?? "", !!draft.hasCover]);
 }
 
@@ -95,7 +96,7 @@ export function EditorAssistant({
   const { user } = useAuth();
   const key = JSON.stringify([user?.id ?? null, state.activeWorkspaceId, post.id]);
   const title = draft.titles[draft.titleIndex] || post.titleHint;
-  const base = JSON.stringify([key, draft.body, draft.titles, draft.titleIndex, draft.extra?.trim(),
+  const base = JSON.stringify([key, draft.body, draft.titles, draft.titleIndex, draft.tags, draft.extra?.trim(),
     draft.coverPrompt?.trim(), draft.coverUpdatedAt, coverUrl, post.status]);
   const [mobile, setMobile] = useState(false);
   const [input, setInput] = useState("");
@@ -298,13 +299,21 @@ export function EditorAssistant({
           draft.extra, series && JSON.stringify(series),
         ].filter(Boolean).join("\n");
         const candidate = prior?.value.kind === "titles"
-          ? prior.value.titles.join("\n") : prior?.replacement;
+          ? prior.value.titles.join("\n")
+          : prior?.value.kind === "tags"
+            ? prior.value.tags.join(" ")
+            : prior?.replacement;
+        const collectionName = post.collectionId
+          ? state.collections.find((c) => c.id === post.collectionId)?.name
+          : series?.name;
         try {
           const res = await aiFetch("/api/editor-assist", {
             method: "POST", signal,
             headers: await withAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({
-              kind, title, titles: draft.titles, context, instruction, candidate, body: draft.body,
+              kind, title, titles: draft.titles, tags: draft.tags,
+              persona: state.persona, format: post.format, angle: post.angle, collectionName,
+              context, instruction, candidate, body: draft.body,
               selection: selected && draft.body.slice(selected.start, selected.end),
               dialogue: turns.slice(-6).map((t) => `用户：${t.request}\n助手：${t.answer.slice(0, 300)}`).join("\n"),
             }),
@@ -314,6 +323,9 @@ export function EditorAssistant({
           if (kind === "titles") {
             if (!data.titles?.length) throw new Error("没有生成可用的标题。");
             value = { kind, titles: data.titles, titleIndex: 0 };
+          } else if (kind === "tags") {
+            if (!data.tags?.length) throw new Error("没有生成可用的标签。");
+            value = { kind, tags: data.tags };
           } else {
             if (!data.text?.trim()) throw new Error("没有生成可用的正文。");
             replacement = String(data.text);
@@ -327,6 +339,7 @@ export function EditorAssistant({
       signal.throwIfAborted();
       checkBase(base);
       const answer = value.kind === "titles" ? value.titles.join("\n") :
+        value.kind === "tags" ? value.tags.join(" ") :
         value.kind === "body" ? replacement ?? value.body : "";
       setPreview({ base, label: instruction, value, range: selected, replacement: answer });
       addTurn(instruction, answer);
@@ -340,10 +353,12 @@ export function EditorAssistant({
       checkBase(expected);
       if (value.kind === "cover" && !coverReady) throw new Error("请等待原封面载入。");
       const previous: EditValue = value.kind === "body"
-        ? { kind: "body", body: draft.body, userEdited: !!draft.userEdited }
+        ? { kind: "body", body: draft.body, userEdited: !!draft.userEdited, tags: draft.tags }
         : value.kind === "titles"
           ? { kind: "titles", titles: draft.titles, titleIndex: draft.titleIndex }
-          : { kind: "cover", image: coverUrl ? await readCoverBlob(coverUrl) : null, prompt: draft.coverPrompt ?? "" };
+          : value.kind === "tags"
+            ? { kind: "tags", tags: draft.tags }
+            : { kind: "cover", image: coverUrl ? await readCoverBlob(coverUrl) : null, prompt: draft.coverPrompt ?? "" };
       checkBase(expected);
       try {
         await editorHistory(key, { time: Date.now(), label, value: previous });
@@ -469,6 +484,7 @@ export function EditorAssistant({
                     <details open={!!preview.range} className="text-[var(--ink-soft)]">
                       <summary className="cursor-pointer">修改前</summary>
                       <p className="whitespace-pre-wrap">{value.kind === "titles" ? draft.titles.join("\n") :
+                        value.kind === "tags" ? (draft.tags.join(" ") || "（无标签）") :
                         preview.range ? draft.body.slice(preview.range.start, preview.range.end) : draft.body || "（空白）"}</p>
                     </details>
                     <div className="border-l-2 border-[var(--coral)] pl-3 text-[var(--ink)]">
@@ -478,7 +494,13 @@ export function EditorAssistant({
                           <input type="radio" name="suggested-title" className="accent-[var(--coral)]" checked={value.titleIndex === i}
                             onChange={() => setPreview({ ...preview, value: { ...value, titleIndex: i } })} />{t}
                         </label>
-                      )) : <p className="whitespace-pre-wrap">{preview.replacement ?? (value.body || "（空白）")}</p>}
+                      )) : value.kind === "tags" ? (
+                        <div className="flex flex-wrap gap-1.5 py-1">
+                          {value.tags.map((tag) => (
+                            <span key={tag} className="rounded-full border border-[var(--coral)]/20 bg-[var(--blush)]/55 px-2.5 py-0.5 text-xs text-[var(--coral-deep)]">{tag}</span>
+                          ))}
+                        </div>
+                      ) : <p className="whitespace-pre-wrap">{preview.replacement ?? (value.body || "（空白）")}</p>}
                     </div>
                   </>
                 )}
@@ -560,7 +582,7 @@ export function EditorAssistant({
                 }
               }} />
             <div className="flex items-center gap-4 px-1">
-              {(["body", "titles", "cover"] as const).map((k) => (
+              {(["body", "titles", "tags", "cover"] as const).map((k) => (
                 <button key={k} type="button" className="dialog-tab pb-1.5 disabled:opacity-45"
                   aria-pressed={inferred === k} disabled={busy || !!preview || (!!range && k !== "body") || (!!upload && k !== "cover")}
                   onClick={() => setTarget(target === k ? null : k)}>{targets[k]}</button>

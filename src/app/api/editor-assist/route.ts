@@ -1,6 +1,8 @@
 import { hasCfTextCreds, runCfText } from "@/lib/cf-text";
 import { parseTitles, textSimilarity } from "@/lib/editor-assistant";
 import { isUnreadableTitle } from "@/lib/note-gen";
+import { generateNoteTagsWithLlm } from "@/lib/note-tags-server";
+import { normalizePersona, type CreatorPersona } from "@/lib/persona";
 import { phraseWithin } from "@/lib/phrase";
 import { requireUserForAi } from "@/lib/supabase-server";
 
@@ -40,8 +42,8 @@ export async function POST(req: Request) {
   const input = await req.json().catch(() => null);
   const instruction = clip(input?.instruction, 1500);
   const kind = input?.kind;
-  if (!instruction || (kind !== "titles" && kind !== "body")) {
-    return Response.json({ error: "请说明要怎么修改正文或标题。" }, { status: 400 });
+  if (!instruction || (kind !== "titles" && kind !== "body" && kind !== "tags")) {
+    return Response.json({ error: "请说明要怎么修改正文、标题或标签。" }, { status: 400 });
   }
   if (!hasCfTextCreds()) {
     return Response.json({ error: "文案模型尚未配置，原稿未修改。" }, { status: 503 });
@@ -91,6 +93,49 @@ export async function POST(req: Request) {
   });
 
   try {
+    if (kind === "tags") {
+      const currentTags: string[] = Array.isArray(input.tags)
+        ? input.tags.filter((t: unknown): t is string => typeof t === "string").map((t: string) => t.trim()).slice(0, 12)
+        : [];
+      const persona = normalizePersona((input.persona ?? null) as Partial<CreatorPersona> | null);
+      const collectionName = clip(input.collectionName, 20) || undefined;
+      const format = clip(input.format, 16) || "story";
+      const angle = clip(input.angle, 160) || undefined;
+      const title = clip(input.title, 150) || "笔记";
+      let tags = await generateNoteTagsWithLlm({
+        persona,
+        title,
+        body,
+        angle,
+        format,
+        collectionName,
+        instruction,
+        avoidTags: currentTags,
+        temperature: 0.7,
+        signal,
+      });
+      if (
+        currentTags.length &&
+        tags.length === currentTags.length &&
+        tags.every((t, i) => t === currentTags[i])
+      ) {
+        tags = await generateNoteTagsWithLlm({
+          persona,
+          title,
+          body,
+          angle,
+          format,
+          collectionName,
+          instruction: `${instruction}（请换一批新的搜索词，不要和当前已有标签完全相同）`,
+          avoidTags: currentTags,
+          temperature: 0.9,
+          signal,
+        });
+      }
+      if (!tags.length) throw new Error("invalid tags");
+      return Response.json({ tags });
+    }
+
     if (kind === "titles") {
       const known = new Set(currentTitles);
       const prefix = /前缀|系列/.test(instruction)

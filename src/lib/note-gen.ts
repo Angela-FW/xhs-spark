@@ -3,6 +3,7 @@ import {
   personaIdentityLine,
   type CreatorPersona,
 } from "./persona";
+import { buildLocalNoteTags } from "./note-tags";
 import { diarySubtitles } from "./persona-planners";
 import { phraseWithin } from "./phrase";
 import type { CalendarPost } from "./year-calendar";
@@ -688,14 +689,20 @@ export function generateNoteFromPost(
   extraNote = "",
   selectedTitle?: string,
   bodySeed = 0,
+  collectionName?: string,
 ): GeneratedNote {
   const titleForBody = selectedTitle?.trim() || post.titleHint;
   const titles = generateTitleCandidates(post, persona, bodySeed, selectedTitle);
+  const body = buildBody(post, persona, extraNote, titleForBody, bodySeed);
 
-  const tags = [
-    ...persona.noteTags,
-    `#${pillarLabel(post.pillar)}`,
-  ].filter((t, i, arr) => arr.indexOf(t) === i);
+  const tags = buildLocalNoteTags({
+    persona,
+    post,
+    title: titleForBody,
+    body,
+    angle: post.angle,
+    collectionName,
+  });
 
   const coverIdeas = [
     `大字标题「${cleanTitle(titleForBody).slice(0, 14)}」+ 真实桌面/通勤场景`,
@@ -705,7 +712,7 @@ export function generateNoteFromPost(
 
   return {
     titles,
-    body: buildBody(post, persona, extraNote, titleForBody, bodySeed),
+    body,
     tags,
     coverIdeas,
     coverPrompt: [

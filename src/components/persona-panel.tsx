@@ -509,7 +509,7 @@ export function PersonaPanel({ onDone }: { onDone?: () => void }) {
             value={fields.noteTagsText}
             onChange={(e) => patchField("noteTagsText", e.target.value)}
             className="min-h-16 rounded-2xl border-[var(--line)] bg-[#fffdfb]"
-            placeholder="#家居 #收纳 #真实分享"
+            placeholder="#家居 #租房改造 #小户型收纳"
           />
         </div>
 

@@ -41,7 +41,6 @@ export async function reflectPersonaFromNotes(
         audience: persona.audience,
         voice: persona.voice,
         trustAnchors: persona.trustAnchors,
-        noteTags: persona.noteTags,
       },
       notes,
     }),
@@ -49,7 +48,6 @@ export async function reflectPersonaFromNotes(
   const data = (await res.json().catch(() => null)) as {
     voice?: string;
     trustAnchors?: string[];
-    noteTags?: string[];
   } | null;
   if (!res.ok || !data) return null;
   return mergePersonaFromPublished(persona, data);

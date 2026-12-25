@@ -16,6 +16,7 @@ const RETRY_DELAY_MS = 600;
 
 export type NoteBodyResult = {
   body: string;
+  tags?: string[];
   source: "ai" | "local";
   attempts: number;
   error?: string;
@@ -35,7 +36,8 @@ async function fetchNoteBodyOnce(
   previousBody?: string,
   preserveUserEdit = false,
   series?: CollectionSeriesContext | null,
-): Promise<string> {
+  collectionName?: string,
+): Promise<{ body: string; tags?: string[] }> {
   const res = await aiFetch("/api/note-generate", {
     method: "POST",
     headers: await withAuthHeaders({ "Content-Type": "application/json" }),
@@ -59,19 +61,24 @@ async function fetchNoteBodyOnce(
       extraNote,
       previousBody: previousBody?.trim() || undefined,
       preserveUserEdit,
+      collectionName: collectionName || series?.name || undefined,
       series: series && (series.earlier.length || series.sections?.length) ? series : undefined,
     }),
   });
 
   const data = (await res.json().catch(() => null)) as {
     body?: string;
+    tags?: string[];
     error?: string;
   } | null;
 
   if (!res.ok || !data?.body?.trim()) {
     throw new Error(data?.error || `生成失败（${res.status}）`);
   }
-  return data.body.trim();
+  return {
+    body: data.body.trim(),
+    tags: Array.isArray(data.tags) && data.tags.length ? data.tags : undefined,
+  };
 }
 
 /** Try site text model up to 3 times; then fall back to local templates. */
@@ -84,6 +91,7 @@ export async function generateNoteBodyWithRetry(
   previousBody?: string,
   preserveUserEdit = false,
   series?: CollectionSeriesContext | null,
+  collectionName?: string,
 ): Promise<NoteBodyResult> {
   let lastError = "";
   let needLogin = false;
@@ -91,7 +99,7 @@ export async function generateNoteBodyWithRetry(
   const attempts = preserveUserEdit ? 1 : MAX_ATTEMPTS;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const body = await fetchNoteBodyOnce(
+      const { body, tags } = await fetchNoteBodyOnce(
         post,
         persona,
         title,
@@ -99,8 +107,9 @@ export async function generateNoteBodyWithRetry(
         previousBody,
         preserveUserEdit,
         series,
+        collectionName,
       );
-      return { body, source: "ai", attempts: attempt };
+      return { body, tags, source: "ai", attempts: attempt };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       if (err instanceof LoginRequiredError) {
@@ -142,7 +151,7 @@ export async function generateNoteBodyWithRetry(
   };
 }
 
-/** Full note shell + AI/local body. Titles stay local. */
+/** Full note shell + AI/local body + contextual search tags. */
 export async function generateNoteBodyForPost(
   post: CalendarPost,
   persona: CreatorPersona,
@@ -153,13 +162,16 @@ export async function generateNoteBodyForPost(
   previousBody?: string,
   preserveUserEdit = false,
   series?: CollectionSeriesContext | null,
+  collectionName?: string,
 ): Promise<{ note: GeneratedNote; result: NoteBodyResult }> {
+  const resolvedCollection = collectionName || series?.name || undefined;
   const base = generateNoteFromPost(
     post,
     persona,
     extraNote,
     title,
     bodySeed,
+    resolvedCollection,
   );
   const result = await generateNoteBodyWithRetry(
     post,
@@ -170,12 +182,14 @@ export async function generateNoteBodyForPost(
     previousBody,
     preserveUserEdit,
     series,
+    resolvedCollection,
   );
   return {
     note: {
       ...base,
       titles: keepTitles?.length ? keepTitles : base.titles,
       body: result.body,
+      tags: result.tags?.length ? result.tags : base.tags,
     },
     result,
   };

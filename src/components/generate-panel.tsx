@@ -22,6 +22,7 @@ import {
 } from "@/lib/note-gen";
 import { earlierNotesInCollection } from "@/lib/collection-series";
 import { generateNoteBodyForPost, polishInsightsIntoBody } from "@/lib/note-ai";
+import { buildLocalNoteTags, cleanSavedNoteTags } from "@/lib/note-tags";
 import { recommendInsightsForPost } from "@/lib/insights";
 import { reflectPersonaFromNotes } from "@/lib/persona-reflect";
 import {
@@ -132,14 +133,31 @@ export function GeneratePanel({
   const [draftExtra, setDraftExtra] = useState(post?.draft?.extra ?? "");
   const [note, setNote] = useState<GeneratedNote | null>(() => {
     if (!post) return null;
-    if (post.draft) return {
-      titles: post.draft.titles?.length ? post.draft.titles : [post.titleHint],
-      body: post.draft.body,
-      tags: post.draft.tags ?? [],
-      coverIdeas: [],
-      coverPrompt: "",
-    };
-    const shell = generateNoteFromPost(post, state.persona, "");
+    const collectionName = post.collectionId
+      ? state.collections.find((c) => c.id === post.collectionId)?.name
+      : undefined;
+    if (post.draft) {
+      const titles = post.draft.titles?.length ? post.draft.titles : [post.titleHint];
+      const activeTitle = titles[post.draft.titleIndex ?? 0] ?? titles[0] ?? post.titleHint;
+      const tags = post.status === "published"
+        ? (post.draft.tags ?? [])
+        : cleanSavedNoteTags(post.draft.tags, {
+            persona: state.persona,
+            post,
+            title: activeTitle,
+            body: post.draft.body,
+            angle: post.angle,
+            collectionName,
+          });
+      return {
+        titles,
+        body: post.draft.body,
+        tags,
+        coverIdeas: [],
+        coverPrompt: "",
+      };
+    }
+    const shell = generateNoteFromPost(post, state.persona, "", undefined, 0, collectionName);
     const picked = readableTitleOptions(post, state.persona, shell.titles);
     return { ...shell, titles: picked.titles, body: "" };
   });
@@ -242,12 +260,18 @@ export function GeneratePanel({
       postsRef.current,
       collectionsRef.current ?? [],
     );
+    const collectionName = targetPost.collectionId
+      ? (collectionsRef.current ?? []).find((c) => c.id === targetPost.collectionId)?.name
+      : series?.name;
 
     void (async () => {
       if (!(await requireAuthRef.current())) {
         if (!mounted.current || reqId !== bodyReqId.current) return;
         if (!postRef.current?.draft && editGenRef.current === generation) {
-          setNote({ ...generateNoteFromPost(currentPost, persona, ""), titles: keepTitles });
+          setNote({
+            ...generateNoteFromPost(currentPost, persona, "", title, 0, collectionName),
+            titles: keepTitles,
+          });
         }
         setBodyBusy(false);
         setBodyHint("免费次数已用完，暂用本地草稿；登录后可点「生成正文」用模型重写。");
@@ -264,6 +288,7 @@ export function GeneratePanel({
           undefined,
           false,
           series,
+          collectionName,
         );
         if (!mounted.current || reqId !== bodyReqId.current) return;
         if (postRef.current?.draft || editGenRef.current !== generation) {
@@ -513,8 +538,13 @@ export function GeneratePanel({
     window.clearTimeout(persistTimerRef.current);
     const original = noteRef.current;
     if (value.kind === "body") recordBody(original.body, value.body, false);
-    const next = value.kind === "body" ? { ...original, body: value.body } :
-      value.kind === "titles" ? { ...original, titles: value.titles } : original;
+    const next = value.kind === "body"
+      ? { ...original, body: value.body, tags: value.tags?.length ? value.tags : original.tags }
+      : value.kind === "titles"
+        ? { ...original, titles: value.titles }
+        : value.kind === "tags"
+          ? { ...original, tags: value.tags }
+          : original;
     const index = value.kind === "titles" ? value.titleIndex : titleIndexRef.current;
     const prompt = value.kind === "cover" ? value.prompt : coverPromptRef.current;
     const edited = value.kind === "body" ? value.userEdited : bodyTouchedRef.current;
@@ -670,17 +700,20 @@ export function GeneratePanel({
     assistant.current?.suggest("body", "按当前标题生成正文", async () => {
       if (!(await requireAuth())) throw new Error("免费次数已用完，登录后可继续生成。");
       setBodySeed(bodySeed + 1);
-      const { result } = await generateNoteBodyForPost(
+      const series = earlierNotesInCollection(post, state.posts, state.collections);
+      const collectionName = post.collectionId
+        ? state.collections.find((c) => c.id === post.collectionId)?.name
+        : series?.name;
+      const { note: generated, result } = await generateNoteBodyForPost(
         post, state.persona, extra, selectedTitle, bodySeed + 1,
-        note.titles, note.body, preserve,
-        earlierNotesInCollection(post, state.posts, state.collections),
+        note.titles, note.body, preserve, series, collectionName,
       );
       if (result.source === "local") {
         setBodyHint(result.loginRequired
           ? `${result.error} 这次先用了本地模板。`
           : result.error || "本次使用了本地模板。");
       }
-      return { kind: "body", body: result.body, userEdited: preserve };
+      return { kind: "body", body: result.body, userEdited: preserve, tags: generated.tags };
     });
   }
 
@@ -706,6 +739,25 @@ export function GeneratePanel({
       setTitleSeed(titleSeed + 1);
       const titles = generateTitleCandidates(post, state.persona, titleSeed + 1);
       return { kind: "titles", titles, titleIndex: 0 };
+    });
+  }
+
+  function regenerateTags() {
+    if (!post || !note) return;
+    const collectionName = post.collectionId
+      ? state.collections.find((c) => c.id === post.collectionId)?.name
+      : undefined;
+    assistant.current?.suggest("tags", "根据当前人设、标题和正文换一组更容易搜到的标签", undefined, async () => {
+      // Only reached when the model call fails: same rules, built locally.
+      const tags = buildLocalNoteTags({
+        persona: state.persona,
+        post,
+        title: selectedTitle,
+        body: note.body,
+        angle: post.angle,
+        collectionName,
+      });
+      return { kind: "tags", tags };
     });
   }
 
@@ -1062,6 +1114,17 @@ export function GeneratePanel({
               {tag}
             </span>
           ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 rounded-full border-[var(--ink)]/20 bg-white/70 px-2.5 text-xs"
+            disabled={busy || bodyBusy}
+            onClick={regenerateTags}
+          >
+            <RefreshCw className="size-3" />
+            换一组标签
+          </Button>
           <CopyBtn text={note.tags.join(" ")} label="复制标签" />
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-end gap-3">

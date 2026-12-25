@@ -5,6 +5,9 @@ import {
   runCfText,
 } from "@/lib/cf-text";
 import { sanitizeSeriesContext } from "@/lib/collection-series";
+import { buildLocalNoteTags } from "@/lib/note-tags";
+import { generateNoteTagsWithLlm } from "@/lib/note-tags-server";
+import { normalizePersona } from "@/lib/persona";
 import { clipPrompt, userPersonaPrompt } from "@/lib/persona-brief";
 import { requireUserForAi } from "@/lib/supabase-server";
 
@@ -30,6 +33,7 @@ type NoteGenerateBody = {
   };
   extraNote?: string;
   previousBody?: string;
+  collectionName?: string;
   /** Keep the user's hand-edited sentences; only fold in new 补充当下情况. */
   preserveUserEdit?: boolean;
   series?: {
@@ -295,7 +299,45 @@ async function generate(req: Request): Promise<Response> {
       );
     }
 
-    return NextResponse.json({ body: text, model });
+    let tags: string[] | undefined;
+    if (!preserveUserEdit) {
+      const fullPersona = normalizePersona({
+        name,
+        age,
+        gender,
+        stage,
+        voice,
+        audience,
+        background,
+        contentMix: (contentMix as "job" | "career" | "life") || "life",
+        trustAnchors,
+        noteTags,
+      });
+      const collectionName =
+        String(input.collectionName || "").trim().slice(0, 20) || series?.name || undefined;
+      try {
+        tags = await generateNoteTagsWithLlm({
+          persona: fullPersona,
+          title,
+          body: text,
+          angle,
+          format,
+          collectionName,
+          signal: AbortSignal.timeout(9000),
+        });
+      } catch {
+        tags = buildLocalNoteTags({
+          persona: fullPersona,
+          post: { format: (format as "story" | "tips" | "emotion") || "story", pillar: "restart" },
+          title,
+          body: text,
+          angle,
+          collectionName,
+        });
+      }
+    }
+
+    return NextResponse.json({ body: text, tags, model });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "生成失败";
     return NextResponse.json({ error: msg }, { status: 502 });

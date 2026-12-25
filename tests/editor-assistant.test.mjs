@@ -28,5 +28,6 @@ test("routes requests by the requested output, not the reference material", () =
   assert.equal(inferTarget("参考正文生成封面", "body"), "cover");
   assert.equal(inferTarget("根据标题写一篇正文", "titles"), "body");
   assert.equal(inferTarget("给我五个标题", "body"), "titles");
+  assert.equal(inferTarget("换一组标签", "body"), "tags");
   assert.equal(inferTarget("再精简一点", "titles"), "titles");
 });
