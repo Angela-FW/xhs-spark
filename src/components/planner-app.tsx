@@ -46,8 +46,10 @@ import {
   plannerHasContent,
   PLANNER_STORAGE_CLEARED_EVENT,
   readLivePlannerState,
+  readPlannerOwner,
   rewriteCollidingPlannedPosts,
   syncActiveWorkspace,
+  writePlannerOwner,
   type AppState,
 } from "@/lib/store";
 import { LAUNCH_PRESETS } from "@/lib/persona";
@@ -192,14 +194,16 @@ function CloudSyncBridge({
   const pendingPush = useRef<AppState | null>(null);
   const suppressPushUntil = useRef(0);
   const ignoreReloadUntil = useRef(0);
-  const pushNowRef = useRef<(explicit?: AppState) => Promise<void>>(async () => {});
+  const pushNowRef = useRef<(explicit?: AppState) => Promise<boolean>>(async () => true);
+  /** Account already signed in when the page loaded (undefined until auth is known). */
+  const bootUserId = useRef<string | null | undefined>(undefined);
   localRef.current = state;
   userIdRef.current = user?.id;
   tokenRef.current = session?.access_token;
 
   pushNowRef.current = async (explicit?: AppState) => {
     const userId = userIdRef.current;
-    if (!userId) return;
+    if (!userId) return true;
     const picked = syncActiveWorkspace(
       explicit ?? pendingPush.current ?? readLivePlannerState() ?? localRef.current,
     );
@@ -208,15 +212,15 @@ function CloudSyncBridge({
     pendingPush.current = next;
     if (!plannerHasContent(next)) {
       pendingPush.current = null;
-      return;
+      return true;
     }
-    if (!pulledOk.current) return;
+    if (!pulledOk.current) return false;
     const fp = syncFingerprint(next);
     if (fp === lastPushedFp.current) {
       pendingPush.current = null;
-      return;
+      return true;
     }
-    if (pushing.current) return;
+    if (pushing.current) return false;
     pushing.current = true;
     pendingPush.current = null;
     ignoreReloadUntil.current = Date.now() + 8000;
@@ -235,13 +239,14 @@ function CloudSyncBridge({
     } finally {
       pushing.current = false;
     }
+    if (!saved) return false;
     if (
-      saved &&
       pendingPush.current &&
       syncFingerprint(pendingPush.current) !== lastPushedFp.current
     ) {
-      await pushNowRef.current(pendingPush.current);
+      return pushNowRef.current(pendingPush.current);
     }
+    return true;
   };
 
   useEffect(() => {
@@ -254,6 +259,7 @@ function CloudSyncBridge({
       onGateReady(false);
       return;
     }
+    if (bootUserId.current === undefined) bootUserId.current = user?.id ?? null;
     if (!user || !tokenRef.current) {
       lastPushedFp.current = "";
       lastPushedAt.current = "";
@@ -298,6 +304,23 @@ function CloudSyncBridge({
         const remoteFp = remoteState ? syncFingerprint(remoteState) : "";
         const remoteAt = remote?.updatedAt ?? "";
         pulledOk.current = true;
+
+        // Notes written while signed out (or by another account) must never
+        // change an account that already has cloud notes: the cloud copy wins.
+        // A brand-new account with an empty cloud keeps what was written before signing up.
+        const owner = readPlannerOwner();
+        const ownsLocal =
+          owner === userId || (!owner && bootUserId.current === userId);
+        writePlannerOwner(userId);
+        if (!ownsLocal && remoteState && plannerHasContent(remoteState)) {
+          const cloud = rewriteCollidingPlannedPosts(remoteState);
+          suppressPushUntil.current = Date.now() + 2000;
+          lastPushedFp.current = remoteFp;
+          if (remoteAt) lastPushedAt.current = remoteAt;
+          pendingPush.current = null;
+          updatePlannerState(() => cloud);
+          return;
+        }
 
         let plan;
         try {
@@ -495,7 +518,10 @@ function PlannerInner() {
   const needsOnboarding = bootReady && !state.activeWorkspaceId;
 
   async function onSignOut() {
-    await flushPlannerCloud();
+    if (!(await flushPlannerCloud())) {
+      window.alert("还有改动没存到云端，暂时不能退出，以免丢失。请检查网络，稍等几秒再试。");
+      return;
+    }
     await signOut();
     resetAll();
     setPersonaOpen(false);

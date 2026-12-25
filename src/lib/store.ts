@@ -1797,7 +1797,29 @@ export function clearPlannerStorage() {
   try {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(BACKUP_KEY);
+    localStorage.removeItem(OWNER_KEY);
     for (const key of LEGACY_KEYS) localStorage.removeItem(key);
+  } catch {
+    /* private mode / blocked */
+  }
+}
+
+const OWNER_KEY = "restart-planner-owner";
+
+/** The account whose cloud copy this browser's notes were last synced with. */
+export function readPlannerOwner(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function writePlannerOwner(userId: string) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(OWNER_KEY, userId);
   } catch {
     /* private mode / blocked */
   }

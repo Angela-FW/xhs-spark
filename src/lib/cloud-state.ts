@@ -5,7 +5,7 @@ import { supabaseAnonKey, supabaseUrl } from "@/lib/cloud-env";
 import { getSupabaseBrowser } from "@/lib/supabase-browser";
 import { toSupabaseProxyUrl } from "@/lib/supabase-fetch";
 
-type CloudFlushFn = (state?: AppState) => Promise<void>;
+type CloudFlushFn = (state?: AppState) => Promise<boolean>;
 
 let cloudFlushFn: CloudFlushFn | null = null;
 
@@ -13,9 +13,9 @@ export function registerPlannerCloudFlush(fn: CloudFlushFn | null) {
   cloudFlushFn = fn;
 }
 
-/** Push current (or given) planner state to the cloud immediately. */
-export function flushPlannerCloud(state?: AppState): Promise<void> {
-  return cloudFlushFn?.(state) ?? Promise.resolve();
+/** Push current (or given) planner state to the cloud immediately. Resolves false when the cloud copy is not up to date. */
+export function flushPlannerCloud(state?: AppState): Promise<boolean> {
+  return cloudFlushFn?.(state) ?? Promise.resolve(true);
 }
 
 export function cloudErrorMessage(err: unknown, action: string): string {
