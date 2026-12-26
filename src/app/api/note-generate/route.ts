@@ -5,6 +5,8 @@ import {
   runCfText,
 } from "@/lib/cf-text";
 import { sanitizeSeriesContext } from "@/lib/collection-series";
+import { diaryBodyMissesDay } from "@/lib/note-gen";
+import { diaryDayInText } from "@/lib/persona-planners";
 import { buildLocalNoteTags } from "@/lib/note-tags";
 import { generateNoteTagsWithLlm } from "@/lib/note-tags-server";
 import { normalizePersona } from "@/lib/persona";
@@ -134,6 +136,7 @@ async function generate(req: Request): Promise<Response> {
   const preserveUserEdit = Boolean(input.preserveUserEdit) && Boolean(previousBody);
   const series = sanitizeSeriesContext(input.series);
   const diarySeries = series?.kind === "diary" || series?.name === "求职日记";
+  const diaryDay = diaryDayInText(title);
   const sectionBlock = series?.sections?.length
     ? [
         diarySeries
@@ -197,6 +200,9 @@ async function generate(req: Request): Promise<Response> {
     "你是图文博主，用第一人称写能直接发的日记体正文。",
     "硬性规则：",
     "0. 先逐句读【用户自己写的人设提示词】。节奏、写什么、不写什么、事实和口气都按用户原话。推荐结构和范文都不能改掉用户写明的要求。人设和补充里没写过的经历不要编。",
+    diaryDay
+      ? `0b. 这篇是求职第${diaryDay}天。开篇必须写「求职第${diaryDay}天」。不要改成别的天数，不要写成失业第几天来代替，也不要按今天的日期重算。上一篇是更早的一天，这一篇只往后这一档。`
+      : "",
     "1. 只输出正文，不要标题、不要话题标签、不要解释。",
     "2. 短句、频繁换行，一段一两句，段与段空一行。像自己打字，不像小作文。",
     preserveUserEdit
@@ -261,6 +267,7 @@ async function generate(req: Request): Promise<Response> {
       ? `【必用事实·补充当下情况】必须全部写进正文，重新生成时也不得删减：\n${extra}`
       : "",
     `标题：${title}`,
+    diaryDay ? `【本篇天数】求职第${diaryDay}天。正文里的求职天数必须是这个数字。` : "",
     angle ? `写作角度：${angle}` : "",
     seriesBlock,
     previousBody
@@ -277,13 +284,27 @@ async function generate(req: Request): Promise<Response> {
     .filter(Boolean)
     .join("\n");
 
+  const dayMisses = (body: string) => {
+    if (!diaryDay || preserveUserEdit) return false;
+    return diaryBodyMissesDay(title, body);
+  };
+
   try {
-    const { text, model } = await runCfText({
-      system,
-      user,
-      maxTokens: preserveUserEdit ? 2200 : 1800,
-      temperature: preserveUserEdit ? 0.2 : 0.75,
-    });
+    let text = "";
+    let model = "";
+    for (let round = 0; round < 2; round++) {
+      const result = await runCfText({
+        system,
+        user: round
+          ? `${user}\n\n上一版把求职天数写错了。这篇只能写求职第${diaryDay}天，开篇就写这个天数，不要改成别的数字。`
+          : user,
+        maxTokens: preserveUserEdit ? 2200 : 1800,
+        temperature: preserveUserEdit ? 0.2 : round ? 0.4 : 0.75,
+      });
+      text = result.text;
+      model = result.model;
+      if (!dayMisses(text)) break;
+    }
 
     const prevLen = previousBody.replace(/\s/g, "").length;
     const minLen = preserveUserEdit
@@ -291,6 +312,9 @@ async function generate(req: Request): Promise<Response> {
       : 220;
     if (text.replace(/\s/g, "").length < minLen) {
       return NextResponse.json({ error: "模型返回过短" }, { status: 502 });
+    }
+    if (dayMisses(text)) {
+      return NextResponse.json({ error: "正文天数和标题不一致" }, { status: 502 });
     }
     if (preserveUserEdit && !keepsUserWording(previousBody, text)) {
       return NextResponse.json(

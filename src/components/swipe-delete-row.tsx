@@ -87,7 +87,7 @@ export function SwipeDeleteRow({
         删除
       </button>
       <div
-        className="relative flex h-full touch-pan-y items-center gap-1 bg-[var(--paper)] pointer-fine:bg-transparent"
+        className="relative h-full touch-pan-y bg-[var(--paper)] pointer-fine:bg-transparent"
         style={{
           transform: `translateX(${offset}px)`,
           transition: dragging.current ? "none" : "transform 0.2s ease",
@@ -104,20 +104,26 @@ export function SwipeDeleteRow({
           }
         }}
       >
-        <div className="h-full min-w-0 flex-1">{children}</div>
-        <button
-          type="button"
-          aria-label="删除这篇笔记"
-          title="删除"
-          className="hidden size-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-soft)] transition-colors hover:bg-[var(--danger)]/10 hover:text-[var(--danger)] focus-visible:outline-2 focus-visible:outline-[var(--coral)] pointer-fine:flex"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          <Trash2 className="size-4" />
-        </button>
+        {children}
       </div>
     </div>
+  );
+}
+
+/** Mouse users can't swipe, so they get this button next to the row's main action. */
+export function DeleteIconButton({ onDelete }: { onDelete: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="删除这篇笔记"
+      title="删除"
+      className="hidden size-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-soft)] transition-colors hover:bg-[var(--danger)]/10 hover:text-[var(--danger)] focus-visible:outline-2 focus-visible:outline-[var(--coral)] pointer-fine:flex"
+      onClick={(e) => {
+        e.stopPropagation();
+        onDelete();
+      }}
+    >
+      <Trash2 className="size-4" />
+    </button>
   );
 }

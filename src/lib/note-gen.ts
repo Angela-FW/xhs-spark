@@ -4,7 +4,7 @@ import {
   type CreatorPersona,
 } from "./persona";
 import { buildLocalNoteTags } from "./note-tags";
-import { diarySubtitles } from "./persona-planners";
+import { diaryDayInText, diaryDaysInText, diarySubtitles } from "./persona-planners";
 import { phraseWithin } from "./phrase";
 import type { CalendarPost } from "./year-calendar";
 
@@ -92,10 +92,26 @@ function uniquePhrases(list: string[]): string[] {
   return out;
 }
 
+/** Keep a diary title on this note's series day, even if a model wrote a later day. */
+export function alignDiaryTitleDay(title: string, day: number): string {
+  if (!day || !/求职\s*第?\s*\d+\s*天/.test(title)) return title;
+  return title.replace(/求职\s*第?\s*\d+\s*天/, `求职第${day}天`);
+}
+
+/** True when a diary body dropped this installment's day or wrote a later day. */
+export function diaryBodyMissesDay(title: string, body: string): boolean {
+  const day = diaryDayInText(title);
+  if (!day) return false;
+  const days = diaryDaysInText(body);
+  if (!days.includes(day) || days.some((item) => item !== day)) return true;
+  const framed = [...body.matchAll(/第\s*(\d+)\s*天/g)].map((matched) => Number(matched[1]));
+  return framed.some((item) => item > day);
+}
+
 function diaryTitleOptions(post: CalendarPost, persona: CreatorPersona, seed: number): string[] {
-  const day = post.titleHint.replace(/\s/g, "").match(/求职第?(\d+)天/);
+  const day = diaryDayInText(post.titleHint);
   if (!day) return [];
-  const prefix = `求职第${day[1]}天`;
+  const prefix = `求职第${day}天`;
   const room = TITLE_LIMIT - Array.from(prefix).length - 1;
   const extras = [
     post.titleHint.split("｜").slice(1).join("｜"),
@@ -153,9 +169,10 @@ export function generateTitleCandidates(
   }
   const list = fallbackTitles.slice(0, TITLE_COUNT);
 
-  const pinned = selectedTitle?.trim();
-  if (!pinned || isUnreadableTitle(pinned)) return list;
-  return [pinned, ...list.filter((t) => t !== pinned)].slice(0, TITLE_COUNT);
+  const day = diaryDayInText(post.titleHint);
+  const pinned = alignDiaryTitleDay(selectedTitle?.trim() || "", day);
+  if (!pinned || isUnreadableTitle(pinned)) return list.map((title) => alignDiaryTitleDay(title, day));
+  return [pinned, ...list.filter((t) => t !== pinned).map((title) => alignDiaryTitleDay(title, day))].slice(0, TITLE_COUNT);
 }
 
 export function readableTitleOptions(
@@ -165,11 +182,13 @@ export function readableTitleOptions(
   savedIndex = 0,
 ): { titles: string[]; titleIndex: number; replaced: boolean } {
   const fresh = generateTitleCandidates(post, persona, 0);
-  const pool = (saved?.length ? saved : fresh).map((title) => title.trim()).filter(Boolean);
+  const day = diaryDayInText(post.titleHint);
+  const raw = (saved?.length ? saved : fresh).map((title) => title.trim()).filter(Boolean);
+  const pool = raw.map((title) => alignDiaryTitleDay(title, day)).filter(Boolean);
   const kept = pool.filter((title) => !isUnreadableTitle(title));
   const titles: string[] = [];
   for (const title of [...kept, ...fresh]) {
-    const text = title.trim();
+    const text = alignDiaryTitleDay(title.trim(), day);
     if (!text || isUnreadableTitle(text) || titles.includes(text)) continue;
     titles.push(text);
     if (titles.length >= TITLE_COUNT) break;
@@ -178,7 +197,7 @@ export function readableTitleOptions(
   const titleIndex =
     selected && titles.includes(selected) ? titles.indexOf(selected) : 0;
   const replaced =
-    titles.length !== pool.length || titles.some((title, index) => title !== pool[index]);
+    titles.length !== raw.length || titles.some((title, index) => title !== raw[index]);
   return {
     titles: titles.length ? titles : fresh.slice(0, TITLE_COUNT),
     titleIndex,

@@ -8,7 +8,7 @@ type PlannedNote = {
   pillar: PillarId;
   format: "story" | "tips" | "emotion";
   weekStart: string;
-  draft?: { titles?: string[]; body?: string };
+  draft?: { titles?: string[]; titleIndex?: number; body?: string };
   status?: "planned" | "drafted" | "published";
 };
 
@@ -296,22 +296,45 @@ export function diaryDayInText(text: string): number {
   return max;
 }
 
-/** Furthest job-search day already written in titles or body. */
+/** Every 求职第N天 mentioned in the text, in reading order. */
+export function diaryDaysInText(text: string): number[] {
+  const re = /求职\s*第?\s*(\d+)\s*天/g;
+  const days: number[] = [];
+  let matched: RegExpExecArray | null;
+  while ((matched = re.exec(text))) {
+    const day = Number(matched[1]);
+    if (day > 0) days.push(day);
+  }
+  return days;
+}
+
+/**
+ * The series day this note actually occupies.
+ * Title candidates and body text can mention a later day by mistake;
+ * those mentions must not push the next installment forward.
+ */
+export function diaryDayOfNote(note: {
+  titleHint?: string;
+  draft?: { titles?: string[]; titleIndex?: number; body?: string };
+}): number {
+  const hint = diaryDayInText(note.titleHint || "");
+  if (hint) return hint;
+  const titles = note.draft?.titles ?? [];
+  const selected = titles[note.draft?.titleIndex ?? 0] || titles[0] || "";
+  const fromSelected = diaryDayInText(selected);
+  if (fromSelected) return fromSelected;
+  return diaryDayInText(note.draft?.body || "");
+}
+
+/** Furthest job-search day already occupied by a note in this series. */
 export function maxDiaryDay(
   notes: Array<{
     titleHint?: string;
-    draft?: { titles?: string[]; body?: string };
+    draft?: { titles?: string[]; titleIndex?: number; body?: string };
   }>,
 ): number {
   let max = 0;
-  for (const note of notes) {
-    const texts = [
-      note.titleHint || "",
-      ...(note.draft?.titles ?? []),
-      note.draft?.body || "",
-    ];
-    for (const text of texts) max = Math.max(max, diaryDayInText(text));
-  }
+  for (const note of notes) max = Math.max(max, diaryDayOfNote(note));
   return max;
 }
 

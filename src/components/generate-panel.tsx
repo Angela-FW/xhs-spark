@@ -137,8 +137,15 @@ export function GeneratePanel({
       ? state.collections.find((c) => c.id === post.collectionId)?.name
       : undefined;
     if (post.draft) {
-      const titles = post.draft.titles?.length ? post.draft.titles : [post.titleHint];
-      const activeTitle = titles[post.draft.titleIndex ?? 0] ?? titles[0] ?? post.titleHint;
+      const savedTitles = post.draft.titles?.length ? post.draft.titles : [post.titleHint];
+      const picked = readableTitleOptions(
+        post,
+        state.persona,
+        savedTitles,
+        post.draft.titleIndex ?? 0,
+      );
+      const titles = picked.titles;
+      const activeTitle = titles[picked.titleIndex] ?? titles[0] ?? post.titleHint;
       const tags = post.status === "published"
         ? (post.draft.tags ?? [])
         : cleanSavedNoteTags(post.draft.tags, {
@@ -161,7 +168,15 @@ export function GeneratePanel({
     const picked = readableTitleOptions(post, state.persona, shell.titles);
     return { ...shell, titles: picked.titles, body: "" };
   });
-  const [titleIndex, setTitleIndex] = useState(post?.draft?.titleIndex ?? 0);
+  const [titleIndex, setTitleIndex] = useState(() => {
+    if (!post?.draft) return 0;
+    return readableTitleOptions(
+      post,
+      state.persona,
+      post.draft.titles,
+      post.draft.titleIndex ?? 0,
+    ).titleIndex;
+  });
   const [titleSeed, setTitleSeed] = useState(0);
   const [bodySeed, setBodySeed] = useState(0);
   const assistant = useRef<AssistantHandle>(null);
@@ -223,6 +238,35 @@ export function GeneratePanel({
       mounted.current = false;
     };
   }, []);
+
+  // Saved title candidates can keep a later diary day from a bad generation.
+  // Put them back on this note's day so the next installment does not skip ahead.
+  useEffect(() => {
+    const current = postRef.current;
+    const currentNote = noteRef.current;
+    if (!current?.draft || current.status === "published" || !currentNote) return;
+    const picked = readableTitleOptions(
+      current,
+      personaRef.current,
+      current.draft.titles,
+      current.draft.titleIndex ?? 0,
+    );
+    if (!picked.replaced) return;
+    const saved = saveDraftRef.current(current.id, {
+      titles: picked.titles,
+      titleIndex: picked.titleIndex,
+      body: currentNote.body,
+      tags: currentNote.tags,
+      extra: draftExtraRef.current,
+      coverPrompt: coverPromptRef.current,
+      userEdited: bodyTouchedRef.current,
+    });
+    const nextPost = saved.posts.find((item) => item.id === current.id);
+    if (nextPost) postRef.current = nextPost;
+    setNote((prev) => (prev ? { ...prev, titles: picked.titles } : prev));
+    setTitleIndex(picked.titleIndex);
+    titleIndexRef.current = picked.titleIndex;
+  }, [post?.id]);
 
   useEffect(() => {
     const sync = () => setKeysTick((n) => n + 1);
@@ -355,7 +399,9 @@ export function GeneratePanel({
   useEffect(() => {
     if (!post?.draft || editorDirtyRef.current || bodyBusy) return;
     const draft = post.draft;
-    const titles = draft.titles?.length ? draft.titles : null;
+    const titles = draft.titles?.length
+      ? readableTitleOptions(post, state.persona, draft.titles, draft.titleIndex ?? 0).titles
+      : null;
     setNote((prev) => {
       if (!prev) return prev;
       const nextTitles = titles ?? prev.titles;
@@ -372,7 +418,9 @@ export function GeneratePanel({
       noteRef.current = next;
       return next;
     });
-    const nextTitleIndex = draft.titleIndex ?? 0;
+    const nextTitleIndex = draft.titles?.length
+      ? readableTitleOptions(post, state.persona, draft.titles, draft.titleIndex ?? 0).titleIndex
+      : draft.titleIndex ?? 0;
     setTitleIndex(nextTitleIndex);
     titleIndexRef.current = nextTitleIndex;
     const nextExtra = draft.extra ?? "";
@@ -386,7 +434,7 @@ export function GeneratePanel({
       setCoverPrompt(nextCoverPrompt);
     }
     bodyTouchedRef.current = Boolean(draft.userEdited);
-  }, [post, incomingDraftKey, bodyBusy]);
+  }, [post, incomingDraftKey, bodyBusy, state.persona]);
 
   useEffect(() => {
     if (!post?.id || cleared) return;

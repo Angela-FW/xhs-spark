@@ -19,6 +19,13 @@ function fullWidthAfterChinese(text: string): string {
   return text.replace(/([\u4e00-\u9fff])([,.?!;:])(?!\d)/g, (_, han: string, mark: string) => han + FULL_WIDTH[mark]);
 }
 
+function stripPromptEcho(text: string): string {
+  return text
+    .replace(/^以下是普通话或英文的口述[，,。.\s]*(?:中文使用简体[。.\s]*)?/u, "")
+    .replace(/^中文使用简体[。.\s]*/u, "")
+    .trim();
+}
+
 export async function POST(req: Request) {
   const gate = await requireUserForAi(req);
   if (!gate.ok) return gate.response;
@@ -64,7 +71,7 @@ export async function POST(req: Request) {
     if (!upstream.ok || data?.success === false) {
       throw new Error(data?.errors?.[0]?.message || `transcribe ${upstream.status}`);
     }
-    const text = fullWidthAfterChinese(toSimplified((data?.result?.text ?? "").trim()));
+    const text = stripPromptEcho(fullWidthAfterChinese(toSimplified((data?.result?.text ?? "").trim())));
     if (!text) {
       await gate.release();
       return Response.json({ error: "没有听清，请再说一次。" }, { status: 422 });

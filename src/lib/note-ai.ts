@@ -1,5 +1,6 @@
 import {
   buildBody,
+  diaryBodyMissesDay,
   generateNoteFromPost,
   humanAngle,
   type GeneratedNote,
@@ -75,8 +76,12 @@ async function fetchNoteBodyOnce(
   if (!res.ok || !data?.body?.trim()) {
     throw new Error(data?.error || `生成失败（${res.status}）`);
   }
+  const body = data.body.trim();
+  if (!preserveUserEdit && diaryBodyMissesDay(title, body)) {
+    throw new Error("正文天数和标题不一致");
+  }
   return {
-    body: data.body.trim(),
+    body,
     tags: Array.isArray(data.tags) && data.tags.length ? data.tags : undefined,
   };
 }

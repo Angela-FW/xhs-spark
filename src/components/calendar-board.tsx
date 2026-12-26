@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/components/app-store";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PersonaStamp } from "@/components/sketchbook-art";
-import { SwipeDeleteRow } from "@/components/swipe-delete-row";
+import { DeleteIconButton, SwipeDeleteRow } from "@/components/swipe-delete-row";
 import {
   mondayOfContainingWeek,
   weekStartForWeek,
@@ -204,14 +204,17 @@ export function CalendarBoard({
                   </p>
                 ) : null}
               </button>
-              <Button
-                type="button"
-                variant={published ? "outline" : "default"}
-                className={`mt-0.5 shrink-0 ${NOTE_ACTION} ${actionClass}`}
-                onClick={() => void openNote(post)}
-              >
-                {actionLabel(post)}
-              </Button>
+              <div className="mt-0.5 flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant={published ? "outline" : "default"}
+                  className={`${NOTE_ACTION} ${actionClass}`}
+                  onClick={() => void openNote(post)}
+                >
+                  {actionLabel(post)}
+                </Button>
+                <DeleteIconButton onDelete={() => setPendingDeleteId(post.id)} />
+              </div>
             </div>
           </div>
         </SwipeDeleteRow>
@@ -257,7 +260,7 @@ export function CalendarBoard({
     const label = actionLabel(nextPost);
     return (
       <SwipeDeleteRow onDelete={() => setPendingDeleteId(nextPost.id)}>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[1.5px] border-[var(--coral)]/80 bg-[#fffdf9] p-4 shadow-[0_2.5px_0_rgba(95,129,100,0.2)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[1.5px] border-[var(--coral)]/80 bg-[#fffdf9] px-5 py-4 shadow-[0_2.5px_0_rgba(95,129,100,0.2)] sm:px-6">
           <div className="min-w-0 flex-1">
             <p className="text-xs text-[var(--coral)]">
               下一篇 · {nextPost.status === "drafted" ? "已起草" : "待写"} · 第{" "}
@@ -268,13 +271,16 @@ export function CalendarBoard({
               {nextPost.titleHint}
             </p>
           </div>
-          <Button
-            type="button"
-            className={`mt-3 w-full bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:mt-0 sm:w-auto ${NOTE_ACTION}`}
-            onClick={() => void openNote(nextPost)}
-          >
-            {label}
-          </Button>
+          <div className="mt-3 flex w-full items-center gap-1 sm:mt-0 sm:w-auto">
+            <Button
+              type="button"
+              className={`flex-1 bg-[var(--coral)] text-white hover:bg-[var(--coral-deep)] sm:flex-none ${NOTE_ACTION}`}
+              onClick={() => void openNote(nextPost)}
+            >
+              {label}
+            </Button>
+            <DeleteIconButton onDelete={() => setPendingDeleteId(nextPost.id)} />
+          </div>
         </div>
       </SwipeDeleteRow>
     );

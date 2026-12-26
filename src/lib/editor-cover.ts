@@ -1,5 +1,5 @@
 import { seriesCoverPost } from "./collection-series";
-import { composeTypographicCover, extractCoverTextRequest, overlayCoverText, parseCoverBrief, shouldUseLocalTypographicCover } from "./cover-compose";
+import { composeTypographicCover, extractCoverTextRequest, fitCoverToNoteSize, overlayCoverText, parseCoverBrief, shouldUseLocalTypographicCover } from "./cover-compose";
 import { editCoverFromFile, generateCoverFromSeries, generateCoverImage } from "./cover-image";
 import { loadCoverKeys, toCoverCredentials } from "./cover-keys";
 import { loadCoverImageUrl, readCoverBlob } from "./cover-persist";
@@ -42,6 +42,19 @@ async function consumeUrl(url: string) {
     return await readCoverBlob(url);
   } finally {
     if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+  }
+}
+
+/** Fit an uploaded picture to the note cover size. Does not call the image model. */
+export async function coverFromUploadedImage(blob: Blob, signal: AbortSignal): Promise<Blob> {
+  signal.throwIfAborted();
+  const sourceUrl = URL.createObjectURL(blob);
+  const fittedUrl = await fitCoverToNoteSize(sourceUrl);
+  try {
+    signal.throwIfAborted();
+    return await readCoverBlob(fittedUrl);
+  } finally {
+    if (fittedUrl.startsWith("blob:")) URL.revokeObjectURL(fittedUrl);
   }
 }
 
